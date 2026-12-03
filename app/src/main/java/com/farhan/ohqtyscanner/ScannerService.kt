@@ -2099,9 +2099,10 @@ class ScannerService : Service() {
 
                     if (resp.isSuccessful) {
                         val reply = JSONObject(respBody)
-                            .getJSONArray("content")
+                            .getJSONArray("choices")
                             .getJSONObject(0)
-                            .getString("text")
+                            .getJSONObject("message")
+                            .getString("content")
                         history.add(JSONObject().put("role", "assistant").put("content", reply))
                         addBubble(reply, isUser = false)
                     } else {
