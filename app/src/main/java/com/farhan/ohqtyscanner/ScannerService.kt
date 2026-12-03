@@ -2088,7 +2088,7 @@ class ScannerService : Service() {
                     val client = OkHttpClient()
                     val req = Request.Builder()
                         .url("https://api.x.ai/v1/chat/completions")
-                        .addHeader("Authorization", "Bearer $API_KEY")
+                        .addHeader("Authorization", "Bearer ${API_KEY}")
                         .addHeader("content-type", "application/json")
                         .post(body.toRequestBody("application/json".toMediaType()))
                         .build()
