@@ -2138,6 +2138,10 @@ class ScannerService : Service() {
             if (hasFocus) {
                 chatParams.flags = chatParams.flags and
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                chatParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
+            } else {
+                chatParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                 try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
             }
         }
