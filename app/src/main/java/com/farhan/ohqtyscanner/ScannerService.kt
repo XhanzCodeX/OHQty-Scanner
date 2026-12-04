@@ -2079,7 +2079,7 @@ class ScannerService : Service() {
                     val messagesArr = JSONArray()
                     history.forEach { messagesArr.put(it) }
                     val body = JSONObject()
-                        .put("model", "grok-3")
+                        .put("model", "llama-3.3-70b-versatile")
                         .put("max_tokens", 1024)
                         
                         .put("messages", messagesArr)
@@ -2087,7 +2087,7 @@ class ScannerService : Service() {
 
                     val client = OkHttpClient()
                     val req = Request.Builder()
-                        .url("https://api.x.ai/v1/chat/completions")
+                        .url("https://api.groq.com/openai/v1/chat/completions")
                         .addHeader("Authorization", "Bearer ${API_KEY}")
                         .addHeader("content-type", "application/json")
                         .post(body.toRequestBody("application/json".toMediaType()))
