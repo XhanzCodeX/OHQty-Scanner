@@ -2118,8 +2118,10 @@ class ScannerService : Service() {
         sendBtn.setOnClickListener { sendMessage() }
 
         // ── Pasang ke WindowManager ──────────────────────────────────
+        val screenWidth = resources.displayMetrics.widthPixels
+        val screenHeight = resources.displayMetrics.heightPixels
         val chatParams = WindowManager.LayoutParams(
-            dp(320), -2, type,
+            (screenWidth * 0.95).toInt(), (screenHeight * 0.85).toInt(), type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
