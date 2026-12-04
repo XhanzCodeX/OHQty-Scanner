@@ -2079,7 +2079,7 @@ class ScannerService : Service() {
                     val messagesArr = JSONArray()
                     history.forEach { messagesArr.put(it) }
                     val body = JSONObject()
-                        .put("model", "llama3-8b-8192")
+                        .put("model", "llama-3.1-8b-instant")
                         .put("max_tokens", 1024)
                         
                         .put("messages", messagesArr)
