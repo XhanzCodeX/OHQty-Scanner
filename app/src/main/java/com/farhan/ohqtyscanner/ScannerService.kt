@@ -2120,13 +2120,16 @@ class ScannerService : Service() {
         // ── Pasang ke WindowManager ──────────────────────────────────
         val screenWidth = resources.displayMetrics.widthPixels
         val screenHeight = resources.displayMetrics.heightPixels
+        var chatW = (screenWidth * 0.92).toInt()
+        var chatH = (screenHeight * 0.75).toInt()
         val chatParams = WindowManager.LayoutParams(
-            (screenWidth * 0.95).toInt(), (screenHeight * 0.85).toInt(), type,
+            chatW, chatH, type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 60; y = 180
+            x = (screenWidth * 0.04).toInt()
+            y = (screenHeight * 0.08).toInt()
         }
 
         // Aktifkan keyboard saat input disentuh
@@ -2138,15 +2141,38 @@ class ScannerService : Service() {
             }
         }
 
-        // Header drag
+        // Header drag + double-tap toggle fullscreen
         var dxC = 0f; var dyC = 0f
+        var lastTap = 0L
+        var isFullscreen = false
         header.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { dxC = chatParams.x - e.rawX; dyC = chatParams.y - e.rawY }
+                MotionEvent.ACTION_DOWN -> {
+                    dxC = chatParams.x - e.rawX; dyC = chatParams.y - e.rawY
+                    val now = System.currentTimeMillis()
+                    if (now - lastTap < 300) {
+                        isFullscreen = !isFullscreen
+                        if (isFullscreen) {
+                            chatParams.width = (screenWidth * 0.98).toInt()
+                            chatParams.height = (screenHeight * 0.92).toInt()
+                            chatParams.x = (screenWidth * 0.01).toInt()
+                            chatParams.y = (screenHeight * 0.02).toInt()
+                        } else {
+                            chatParams.width = chatW
+                            chatParams.height = chatH
+                            chatParams.x = (screenWidth * 0.04).toInt()
+                            chatParams.y = (screenHeight * 0.08).toInt()
+                        }
+                        try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
+                    }
+                    lastTap = now
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    chatParams.x = (e.rawX + dxC).toInt()
-                    chatParams.y = (e.rawY + dyC).toInt()
-                    try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
+                    if (!isFullscreen) {
+                        chatParams.x = (e.rawX + dxC).toInt()
+                        chatParams.y = (e.rawY + dyC).toInt()
+                        try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
+                    }
                 }
             }
             true
