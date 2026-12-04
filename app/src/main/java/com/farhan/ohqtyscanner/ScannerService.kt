@@ -1906,7 +1906,7 @@ class ScannerService : Service() {
 
         // Riwayat pesan: list of JSONObject {role, content}
         val history = mutableListOf<JSONObject>()
-        val API_KEY  = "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"  // <-- ganti ini
+        val API_KEY = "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"  // <-- ganti ini
 
         // ── Root panel ───────────────────────────────────────────────
         val root = LinearLayout(this).apply {
