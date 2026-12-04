@@ -2106,7 +2106,7 @@ class ScannerService : Service() {
                         history.add(JSONObject().put("role", "assistant").put("content", reply))
                         addBubble(reply, isUser = false)
                     } else {
-                        addBubble("⚠ Error ${resp.code}: cek API key kamu.", isUser = false)
+                        addBubble("⚠ Error ${resp.code}: $respBody", isUser = false)
                     }
                 } catch (e: Exception) {
                     hideTyping()
