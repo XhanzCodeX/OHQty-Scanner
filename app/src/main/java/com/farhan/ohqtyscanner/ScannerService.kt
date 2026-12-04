@@ -1977,8 +1977,9 @@ class ScannerService : Service() {
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
         val scrollView = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(260))
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
             setPadding(0, 0, 0, 0)
+            isVerticalScrollBarEnabled = false
             addView(chatBox)
         }
         root.addView(scrollView)
