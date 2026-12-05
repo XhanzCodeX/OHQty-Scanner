@@ -2134,12 +2134,13 @@ class ScannerService : Service() {
         }
 
         // Aktifkan keyboard saat input disentuh
+        val kbH = (screenHeight * 0.42).toInt()
         inputField.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
                 chatParams.flags = chatParams.flags and
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-                chatParams.height = (screenHeight * 0.45).toInt()
-                chatParams.y = (screenHeight * 0.02).toInt()
+                chatParams.height = screenHeight - kbH - (screenHeight * 0.05).toInt()
+                chatParams.y = (screenHeight * 0.01).toInt()
                 try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
             } else {
                 chatParams.flags = chatParams.flags or
