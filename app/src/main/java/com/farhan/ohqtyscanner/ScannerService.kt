@@ -310,12 +310,10 @@ class ScannerService : Service() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(14), dp(12), dp(14))
             background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
+                GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(
-                    Color.argb(0xFF, (Color.red(bgDark) * 1.3f).toInt().coerceAtMost(255),
-                        (Color.green(bgDark) * 1.3f).toInt().coerceAtMost(255),
-                        (Color.blue(bgDark) * 1.3f).toInt().coerceAtMost(255)),
-                    Color.argb(0xFF, Color.red(bgDark), Color.green(bgDark), Color.blue(bgDark))
+                    Color.argb(0xFF, 0, 40, 10),
+                    Color.argb(0xFF, 0, 20, 5))
                 )
             ).also {
                 it.cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(),
@@ -1912,10 +1910,11 @@ class ScannerService : Service() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(bgColor)
-                cornerRadius = dp(16).toFloat()
+                setColor(Color.argb(245, 5, 15, 5))
+                cornerRadius = dp(20).toFloat()
                 setStroke(dp(2), accent)
             }
+            elevation = dp(12).toFloat()
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         }
 
