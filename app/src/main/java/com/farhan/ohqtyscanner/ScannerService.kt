@@ -315,7 +315,6 @@ class ScannerService : Service() {
                     Color.argb(0xFF, 0, 40, 10),
                     Color.argb(0xFF, 0, 20, 5)
                 )
-                )
             ).also {
                 it.cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(),
                     dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f)
