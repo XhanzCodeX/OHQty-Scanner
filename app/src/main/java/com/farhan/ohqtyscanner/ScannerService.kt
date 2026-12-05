@@ -1910,12 +1910,11 @@ class ScannerService : Service() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.argb(245, 5, 15, 5))
+                setColor(Color.rgb(4, 14, 4))
                 cornerRadius = dp(20).toFloat()
                 setStroke(dp(2), accent)
             }
-            elevation = dp(12).toFloat()
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            elevation = dp(16).toFloat()
         }
 
         // ── Header (drag) ────────────────────────────────────────────
