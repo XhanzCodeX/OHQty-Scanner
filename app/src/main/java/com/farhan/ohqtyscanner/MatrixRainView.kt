@@ -4,90 +4,94 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.View
-import android.os.Handler
-import android.os.Looper
 import kotlin.random.Random
 
+/**
+ * Hujan matrix yang ringan: tanpa alokasi per frame, update ~15 fps,
+ * otomatis berhenti menggambar saat view tidak terlihat.
+ */
 class MatrixRainView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
     private val density = resources.displayMetrics.density
-    private val charSize = 12f * density
+    private val charSize = 11f * density
+    private val step = charSize * 1.55f
+    private val trailLen = 7
+    private val glyphs = "01アイウエオカキクケコ<>|#@{}=+".toCharArray()
 
-    private var accentColor = Color.rgb(0, 232, 122)
-
-    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(180, 0, 180, 90)
-        textSize = charSize
-        typeface = android.graphics.Typeface.MONOSPACE
+    private val head = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = charSize; typeface = Typeface.MONOSPACE
     }
-    private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(0, 232, 122)
-        textSize = charSize * 1.05f
-        typeface = android.graphics.Typeface.MONOSPACE
-        setShadowLayer(charSize * 0.6f, 0f, 0f, Color.argb(100, 0, 232, 122))
-    }
-    private val fadePaint = Paint().apply {
-        color = Color.rgb(5, 12, 8)
-        alpha = 60
+    private val trail = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = charSize; typeface = Typeface.MONOSPACE
     }
 
-    fun setColor(color: Int) {
-        accentColor = color
-        trailPaint.color = Color.argb(180,
-            (Color.red(color) * 0.7f).toInt(),
-            (Color.green(color) * 0.7f).toInt(),
-            (Color.blue(color) * 0.7f).toInt())
-        headPaint.color = color
-        headPaint.setShadowLayer(charSize * 0.6f, 0f, 0f, Color.argb(80, Color.red(color), Color.green(color), Color.blue(color)))
-        fadePaint.color = Color.rgb(5, 12, 8)
-    }
-
-    private val handler = Handler(Looper.getMainLooper())
     private var drops = FloatArray(0)
     private var speeds = FloatArray(0)
     private var columns = 0
-    private val glyphs = "01アイウエオカキクケコ<>|#@{}"
+
+    /** Jeda antar frame (ms). Lebih besar = lebih hemat baterai. */
+    var frameDelay = 66L
+
+    init { setColor(Color.rgb(0, 232, 122)) }
+
+    fun setColor(color: Int) {
+        head.color = Ui.mix(color, Color.WHITE, 0.55f)
+        trail.color = color
+        invalidate()
+    }
 
     private val tick = object : Runnable {
         override fun run() {
-            if (isShown) invalidate()
-            handler.postDelayed(this, 70L)
+            if (isShown && columns > 0) { advance(); invalidate() }
+            postDelayed(this, frameDelay)
+        }
+    }
+
+    private fun resetDrop(i: Int, initial: Boolean) {
+        val h = height.toFloat()
+        drops[i] = if (initial) Random.nextFloat() * h else -Random.nextFloat() * h * 0.6f
+        speeds[i] = 0.35f + Random.nextFloat() * 0.9f
+    }
+
+    private fun advance() {
+        val h = height.toFloat()
+        for (i in 0 until columns) {
+            drops[i] += step * speeds[i]
+            if (drops[i] - trailLen * step > h) resetDrop(i, false)
         }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        val step = (charSize * 1.6f).toInt().coerceAtLeast(14)
-        columns = (w / step).coerceAtLeast(1)
-        drops  = FloatArray(columns) { Random.nextInt(-h, 0).toFloat() }
-        speeds = FloatArray(columns) { Random.nextFloat() * 1.2f + 0.4f }
+        columns = (w / step).toInt().coerceAtLeast(1)
+        drops = FloatArray(columns)
+        speeds = FloatArray(columns)
+        for (i in 0 until columns) resetDrop(i, true)
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fadePaint)
-        val step = (charSize * 1.6f).toInt().coerceAtLeast(14)
+        val h = height.toFloat()
         for (i in 0 until columns) {
-            val x = i * step.toFloat(); val y = drops[i]
-            if (y >= 0 && y < height)
-                canvas.drawText(glyphs[Random.nextInt(glyphs.length)].toString(), x, y, headPaint)
-            for (t in 1..7) {
-                val ty = y - t * step
-                if (ty < 0 || ty > height) continue
-                trailPaint.alpha = ((100 - t * 13).coerceIn(8, 100))
-                canvas.drawText(glyphs[Random.nextInt(glyphs.length)].toString(), x, ty, trailPaint)
+            val x = i * step + step * 0.12f
+            val y = drops[i]
+            if (y in 0f..h) {
+                head.alpha = 255
+                canvas.drawText(glyphs, Random.nextInt(glyphs.size), 1, x, y, head)
             }
-            drops[i] += step * speeds[i]
-            if (drops[i] > height + Random.nextInt(60, 300)) {
-                drops[i] = Random.nextInt(-height / 2, 0).toFloat()
-                speeds[i] = Random.nextFloat() * 1.2f + 0.4f
+            for (t in 1..trailLen) {
+                val ty = y - t * step
+                if (ty < 0f || ty > h) continue
+                trail.alpha = (190 - t * 25).coerceAtLeast(12)
+                canvas.drawText(glyphs, Random.nextInt(glyphs.size), 1, x, ty, trail)
             }
         }
     }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); handler.post(tick) }
-    override fun onDetachedFromWindow() { handler.removeCallbacks(tick); super.onDetachedFromWindow() }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); removeCallbacks(tick); post(tick) }
+    override fun onDetachedFromWindow() { removeCallbacks(tick); super.onDetachedFromWindow() }
 }

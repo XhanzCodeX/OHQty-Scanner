@@ -1,10 +1,12 @@
 package com.farhan.ohqtyscanner
 
-import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -15,493 +17,459 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnLayout
 
 class MainActivity : Activity() {
 
     private val requestCode = 901
-    private lateinit var info: TypewriterTextView
     private val handler = Handler(Looper.getMainLooper())
+    private val prefs by lazy { getSharedPreferences("scanner_ai_settings", MODE_PRIVATE) }
 
-    // ── Design tokens ─────────────────────────────────────────────────
-    private val BG       = Color.rgb(4,   10,  7)
-    private val BG2      = Color.rgb(8,   18, 12)
-    private val BG3      = Color.rgb(12,  26, 17)
-    private val CARD     = Color.rgb(10,  22, 15)
-    private val ACCENT   = Color.rgb(0,  232, 122)
-    private val ACCENT2  = Color.rgb(0,  180,  90)
-    private val MUTED    = Color.argb(130, 0, 232, 122)
-    private val TEXT     = Color.rgb(210, 242, 224)
-    private val TEXT2    = Color.argb(130, 210, 242, 224)
-    private val RED      = Color.rgb(255,  70,  90)
-    private val RED_BG   = Color.argb(22,  255,  70,  90)
-    private val BORDER   = Color.argb(35,  0, 232, 122)
-    private val BORDER_HI = Color.argb(80, 0, 232, 122)
+    private var style = 0
+    private lateinit var p: Ui.Palette
+
+    private lateinit var info: TypewriterTextView
+    private lateinit var scroll: ScrollView
+    private lateinit var statusDot: PulseDot
+    private lateinit var statusChip: TextView
+    private lateinit var progressLabel: TextView
+    private lateinit var stopBtn: View
+    private val segments = mutableListOf<View>()
+    private val permRows = mutableListOf<PermRow>()
+    private val loops = mutableListOf<ValueAnimator>()
+    private var firstResume = true
+
+    private class PermRow(val root: View, val trailBox: FrameLayout, val trailIcon: IconView)
+
+    private val danger = Color.rgb(255, 92, 110)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor     = BG
-        window.navigationBarColor = BG
-        window.decorView.systemUiVisibility = 0
+        style = prefs.getInt("menu_style", 0).coerceIn(0, 3)
+        p = Ui.palette(style)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(BG) }
+        // Edge-to-edge: konten tampil di bawah status/navigation bar, padding disesuaikan lewat insets.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
 
-        // Matrix rain background — subtle
-        val rain = MatrixRainView(this).apply { alpha = 0.12f }
-        root.addView(rain, FrameLayout.LayoutParams(-1, -1))
+        val root = FrameLayout(this).apply {
+            background = Ui.grad(intArrayOf(p.bg, p.bgDeep), GradientDrawable.Orientation.TOP_BOTTOM, 0f)
+        }
 
-        val scroll = ScrollView(this).apply {
+        // Cahaya aurora lembut di atas (bernapas pelan)
+        val auroraA = glowBlob(0.12f, 0f, 360f, Ui.alpha(p.accent, 64), Ui.alpha(p.accent2, 16))
+        val auroraB = glowBlob(0.95f, 0.30f, 260f, Ui.alpha(p.accent2, 40), Ui.alpha(p.accent, 8))
+        root.addView(auroraA, FrameLayout.LayoutParams(-1, dp(520)))
+        root.addView(auroraB, FrameLayout.LayoutParams(-1, dp(520)))
+        loops += auroraA.loopAnimator(5200L) { auroraA.alpha = 0.7f + 0.3f * it }
+        loops += auroraB.loopAnimator(7000L) { auroraB.alpha = 0.55f + 0.45f * it }
+
+        root.addView(MatrixRainView(this).apply {
+            alpha = 0.09f; frameDelay = 80L; setColor(p.accent)
+        }, FrameLayout.LayoutParams(-1, -1))
+
+        scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            isFillViewport = true
         }
-
-        val layout = LinearLayout(this).apply {
+        val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(56), dp(20), dp(48))
+            setPadding(dp(20), dp(20), dp(20), dp(28))
         }
-
-        // ── Hero ──────────────────────────────────────────────────────
-        layout.addView(buildHero())
-        layout.addView(spacer(dp(20)))
-
-        // ── Status card ───────────────────────────────────────────────
-        layout.addView(sectionLabel("SYSTEM STATUS"))
-        layout.addView(spacer(dp(8)))
-        layout.addView(buildStatusCard())
-        layout.addView(spacer(dp(24)))
-
-        // ── Permissions ───────────────────────────────────────────────
-        layout.addView(sectionLabel("IZIN DIPERLUKAN"))
-        layout.addView(spacer(dp(8)))
-        layout.addView(buildPermissionsCard())
-        layout.addView(spacer(dp(20)))
-
-        // ── Stop button ───────────────────────────────────────────────
-        layout.addView(buildStopButton())
-        layout.addView(spacer(dp(36)))
-
-        // ── Footer ────────────────────────────────────────────────────
-        layout.addView(buildFooter())
-
-        scroll.addView(layout)
+        // Responsif: di layar lebar (tablet) konten dibatasi dan diposisikan di tengah.
+        val maxW = minOf(resources.displayMetrics.widthPixels, dp(560))
+        scroll.addView(column, FrameLayout.LayoutParams(maxW, -2, Gravity.CENTER_HORIZONTAL))
         root.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-        setContentView(root)
 
-        // Entrance animation
-        layout.alpha = 0f
-        layout.translationY = dp(20).toFloat()
-        layout.animate()
-            .alpha(1f)
-            .translationY(0f)
-            .setDuration(480)
-            .setInterpolator(DecelerateInterpolator(2.2f))
-            .start()
-    }
-
-    // ── Hero section ──────────────────────────────────────────────────
-    private fun buildHero(): LinearLayout {
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            scroll.setPadding(0, bars.top, 0, bars.bottom)
+            insets
         }
 
-        // Icon + title row
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val sections = mutableListOf<View>()
+        fun add(v: View, topMargin: Int = 0) {
+            column.addView(v, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = topMargin })
+            sections += v
         }
 
-        // Hex icon box
-        val iconBox = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(28, 0, 232, 122))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), BORDER_HI)
-            }
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        }
-        val hexTv = TextView(this).apply {
-            text = "⬡"
-            textSize = 24f
-            setTextColor(ACCENT)
-            gravity = Gravity.CENTER
-            setShadowLayer(dp(10).toFloat(), 0f, 0f, Color.argb(90, 0, 232, 122))
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        }
-        iconBox.addView(hexTv, FrameLayout.LayoutParams(-1, -1))
-
-        // Animate icon glow
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2200; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                val f = it.animatedValue as Float
-                hexTv.setShadowLayer(dp(8 + (10 * f).toInt()).toFloat(), 0f, 0f,
-                    Color.argb((60 + (80 * f)).toInt(), 0, 232, 122))
-            }
-            start()
-        }
-
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), 0, 0, 0)
-        }
-        val glitchTitle = GlitchTextView(this).apply {
-            text = "SCANER AI"
-            textSize = 28f
-            setTextColor(ACCENT)
-            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
-            setShadowLayer(dp(12).toFloat(), 0f, 0f, Color.argb(70, 0, 232, 122))
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        }
-        titleCol.addView(glitchTitle)
-        titleCol.addView(spacer(dp(4)))
-        titleCol.addView(TextView(this).apply {
-            text = "ITEM QTY SCANNER"
-            textSize = 10f
-            setTextColor(MUTED)
-            letterSpacing = .20f
-        })
-
-        row.addView(iconBox)
-        row.addView(titleCol)
-        col.addView(row)
-        col.addView(spacer(dp(14)))
-
-        // Version pill — centered
-        val pillRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        pillRow.addView(TextView(this).apply {
-            text = "V3.5 — MATRIX EDITION"
-            textSize = 9f
-            setTextColor(MUTED)
-            letterSpacing = .22f
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(22, 0, 232, 122))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), BORDER)
-            }
-        })
-        col.addView(pillRow)
-
-        return col
-    }
-
-    // ── Status card ───────────────────────────────────────────────────
-    private fun buildStatusCard(): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        }
-
-        val cardBg = GradientDrawable().apply {
-            colors = intArrayOf(
-                Color.argb(30, 0, 232, 122),
-                Color.argb(10, 0, 232, 122)
-            )
-            orientation = GradientDrawable.Orientation.TL_BR
-            cornerRadius = dp(16).toFloat()
-            setStroke(dp(1), BORDER)
-        }
-        card.background = cardBg
-
-        // Animate border
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2600; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                val f = it.animatedValue as Float
-                cardBg.setStroke(dp(1), Color.argb((20 + (55 * f)).toInt(), 0, 232, 122))
-            }
-            start()
-        }
-
-        // Pulsing dot
-        val dot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).also {
-                it.rightMargin = dp(14)
-                it.topMargin = dp(2)
-            }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(ACCENT)
-            }
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        }
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1600; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
-            addUpdateListener {
-                val f = it.animatedValue as Float
-                dot.alpha = 0.45f + 0.55f * f
-                val s = 0.75f + 0.25f * f
-                dot.scaleX = s; dot.scaleY = s
-            }
-            start()
-        }
-
-        info = TypewriterTextView(this).apply {
-            textSize = 12f
-            setTextColor(TEXT2)
-            setLineSpacing(0f, 1.6f)
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        info.typeText("Siapkan izin untuk mengaktifkan floating scanner.")
-
-        card.addView(dot)
-        card.addView(info)
-        return card
-    }
-
-    // ── Permissions card ──────────────────────────────────────────────
-    private fun buildPermissionsCard(): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = GradientDrawable().apply {
-                setColor(CARD)
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), BORDER)
-            }
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        }
-
-        card.addView(permItem("01", "FLOATING WINDOW",
-            "Diperlukan untuk tampil overlay") {
+        add(buildHero())
+        add(sectionLabel("SYSTEM STATUS"), dp(28))
+        add(buildStatusCard(), dp(10))
+        add(sectionLabel("IZIN DIPERLUKAN"), dp(26))
+        add(buildPermission(IconView.Icon.LAYERS, "Floating Window", "Diperlukan untuk tampil overlay") {
             if (!Settings.canDrawOverlays(this))
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")))
-            else info.typeText("✓ Izin floating window sudah aktif.")
-        })
-
-        card.addView(dividerLine())
-
-        card.addView(permItem("02", "ACCESSIBILITY",
-            "Scroll & baca konten layar") {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            else info.typeText("Izin floating window sudah aktif.")
+        }, dp(10))
+        add(buildPermission(IconView.Icon.ACCESS, "Accessibility", "Scroll & baca konten layar") {
+            info.typeText("Cari SCANER AI di daftar layanan, lalu aktifkan.")
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        })
-
-        card.addView(dividerLine())
-
-        card.addView(permItem("03", "SCREEN CAPTURE",
-            "Izinkan tangkap layar") {
+        }, dp(10))
+        add(buildPermission(IconView.Icon.CAPTURE, "Screen Capture", "Izinkan tangkap layar") {
             if (!Settings.canDrawOverlays(this))
-                info.typeText("⚠ Aktifkan floating window terlebih dahulu.")
+                info.typeText("Aktifkan floating window terlebih dahulu.")
             else {
                 val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 startActivityForResult(mgr.createScreenCaptureIntent(), requestCode)
             }
-        })
+        }, dp(10))
+        add(buildStopButton(), dp(22))
+        add(buildFooter(), dp(36))
 
-        return card
+        setContentView(root)
+
+        refreshStates()
+        info.setTextInstant("")
+
+        // Animasi masuk: tiap bagian naik & muncul bergantian
+        sections.forEachIndexed { i, v ->
+            v.alpha = 0f
+            v.translationY = dp(26).toFloat()
+            v.animate().alpha(1f).translationY(0f)
+                .setStartDelay(60L + i * 70L).setDuration(520)
+                .setInterpolator(DecelerateInterpolator(2.2f)).start()
+        }
     }
 
-    // ── Single permission item ─────────────────────────────────────────
-    private fun permItem(num: String, label: String, sub: String, action: () -> Unit): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-            setPadding(dp(4), dp(13), dp(4), dp(13))
-            isClickable = true; isFocusable = true
+    override fun onResume() {
+        super.onResume()
+        val saved = prefs.getInt("menu_style", 0).coerceIn(0, 3)
+        if (saved != style) { recreate(); return }   // tema diganti dari Pengaturan
+        loops.forEach { it.resume() }
+        refreshStates()
+        if (firstResume) {
+            firstResume = false
+            handler.postDelayed({ info.typeText(idleMessage()) }, 380L)
         }
-
-        // Number badge
-        val badge = TextView(this).apply {
-            text = num
-            textSize = 9f
-            setTextColor(MUTED)
-            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
-            setPadding(0, 0, dp(14), 0)
-            letterSpacing = .06f
-        }
-
-        // Text col
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        col.addView(TextView(this).apply {
-            text = label
-            textSize = 13f
-            setTextColor(ACCENT)
-            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
-            letterSpacing = .04f
-        })
-        col.addView(spacer(dp(3)))
-        col.addView(TextView(this).apply {
-            text = sub
-            textSize = 10f
-            setTextColor(TEXT2)
-        })
-
-        // Arrow
-        val arrow = TextView(this).apply {
-            text = "›"
-            textSize = 22f
-            setTextColor(Color.argb(70, 0, 232, 122))
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        row.addView(badge)
-        row.addView(col)
-        row.addView(arrow)
-
-        row.setOnClickListener { action() }
-        row.setOnTouchListener { v, e ->
-            when (e.action) {
-                android.view.MotionEvent.ACTION_DOWN ->
-                    v.animate().scaleX(0.97f).scaleY(0.97f).alpha(0.75f).setDuration(60).start()
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL ->
-                    v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(120).start()
-            }
-            false
-        }
-        return row
     }
 
-    // ── Thin divider inside card ───────────────────────────────────────
-    private fun dividerLine(): View = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(-1, dp(1)).also {
-            it.marginStart = dp(0); it.marginEnd = dp(0)
+    override fun onPause() {
+        loops.forEach { it.pause() }
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    // ── State izin ────────────────────────────────────────────────────
+    private fun isAccessibilityOn(): Boolean {
+        val enabled = Settings.Secure.getString(
+            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabled.split(':').any {
+            it.contains(packageName, ignoreCase = true) && it.contains("ScrollAccessibilityService", ignoreCase = true)
         }
-        background = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(Color.TRANSPARENT, BORDER_HI, Color.TRANSPARENT)
+    }
+
+    private fun idleMessage() =
+        if (ScannerService.captureActive)
+            "Scanner aktif. Buka CloudSuite, tekan bubble AI, lalu pilih OTOMATIS atau MANUAL."
+        else "Siapkan izin untuk mengaktifkan floating scanner."
+
+    private fun refreshStates() {
+        val states = listOf(
+            Settings.canDrawOverlays(this), isAccessibilityOn(), ScannerService.captureActive
+        )
+        states.forEachIndexed { i, ok -> setGranted(permRows[i], ok) }
+        val n = states.count { it }
+        progressLabel.text = "$n/3 IZIN"
+        segments.forEachIndexed { i, s ->
+            s.background = Ui.rect(if (i < n) p.accent else Ui.alpha(p.text, 28), dp(3).toFloat())
+        }
+        val active = ScannerService.captureActive
+        statusChip.text = if (active) "SCANNER AKTIF" else "STANDBY"
+        statusChip.setTextColor(if (active) p.accent else Ui.alpha(p.text, 150))
+        statusDot.dotColor = if (active) p.accent else Ui.alpha(p.text, 110)
+        stopBtn.animate().alpha(if (active) 1f else 0.45f).setDuration(200).start()
+    }
+
+    private fun setGranted(row: PermRow, granted: Boolean) {
+        row.trailBox.background =
+            if (granted) Ui.rect(p.accent, dp(14).toFloat())
+            else Ui.rect(Ui.alpha(p.text, 18), dp(14).toFloat())
+        row.trailIcon.sw = if (granted) 3f else 2.4f
+        row.trailIcon.set(
+            if (granted) IconView.Icon.CHECK else IconView.Icon.CHEVRON,
+            if (granted) p.onAccent else Ui.alpha(p.text, 150)
         )
     }
 
-    // ── Stop button ───────────────────────────────────────────────────
+    // ── Hero ──────────────────────────────────────────────────────────
+    private fun buildHero(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val tile = FrameLayout(this).apply {
+            background = Ui.grad(
+                intArrayOf(Ui.alpha(p.accent, 78), Ui.alpha(p.accent2, 22)),
+                GradientDrawable.Orientation.TL_BR, dp(18).toFloat(), Ui.alpha(p.accent, 130), dp(1)
+            )
+        }
+        val hex = IconView(this, IconView.Icon.HEX, p.accent, 1.8f)
+        tile.addView(hex, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        loops += hex.loopAnimator(9000L, reverse = false) { hex.rotation = it * 360f }
+        loops += tile.loopAnimator(2400L) {
+            val s = 1f + 0.035f * it
+            tile.scaleX = s; tile.scaleY = s
+        }
+        row.addView(tile, LinearLayout.LayoutParams(dp(60), dp(60)))
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).also { it.marginStart = dp(16) }
+        }
+        val title = GlitchTextView(this).apply {
+            text = "SCANER AI"
+            textSize = 27f
+            setTextColor(p.text)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            letterSpacing = 0.05f
+            setSingleLine(true)
+            doOnLayout { v ->
+                (v as TextView).paint.shader = LinearGradient(
+                    0f, 0f, v.width.toFloat(), 0f, p.text, p.accent, Shader.TileMode.CLAMP
+                )
+                v.invalidate()
+            }
+        }
+        titleCol.addView(title)
+        titleCol.addView(TextView(this).apply {
+            text = "ITEM QTY SCANNER"
+            textSize = 10f
+            setTextColor(Ui.alpha(p.accent, 190))
+            letterSpacing = 0.26f
+            setPadding(0, dp(4), 0, 0)
+        })
+        row.addView(titleCol)
+        col.addView(row)
+
+        col.addView(TextView(this).apply {
+            text = "V3.5  ·  MATRIX EDITION"
+            textSize = 9.5f
+            setTextColor(Ui.alpha(p.text, 170))
+            letterSpacing = 0.2f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            background = Ui.rect(Ui.alpha(p.accent, 20), dp(20).toFloat(), Ui.alpha(p.accent, 60), dp(1))
+        }, LinearLayout.LayoutParams(-2, -2).also { it.topMargin = dp(18) })
+        return col
+    }
+
+    // ── Status ────────────────────────────────────────────────────────
+    private fun glass(radius: Int, strong: Boolean = false) = Ui.grad(
+        intArrayOf(Ui.alpha(p.surfaceHi, if (strong) 235 else 205), Ui.alpha(p.surface, if (strong) 225 else 195)),
+        GradientDrawable.Orientation.TOP_BOTTOM, dp(radius).toFloat(), Ui.alpha(p.accent, 52), dp(1)
+    )
+
+    private fun buildStatusCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(18))
+            background = glass(22, strong = true)
+        }
+
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        statusDot = PulseDot(this, p.accent)
+        top.addView(statusDot, LinearLayout.LayoutParams(dp(16), dp(16)).also { it.marginEnd = dp(10) })
+        statusChip = TextView(this).apply {
+            textSize = 11.5f
+            letterSpacing = 0.14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        top.addView(statusChip)
+        progressLabel = TextView(this).apply {
+            textSize = 10f
+            letterSpacing = 0.1f
+            setTextColor(Ui.alpha(p.text, 130))
+            typeface = Typeface.MONOSPACE
+        }
+        top.addView(progressLabel)
+        card.addView(top)
+
+        info = TypewriterTextView(this).apply {
+            textSize = 13.5f
+            setTextColor(Ui.alpha(p.text, 215))
+            setLineSpacing(0f, 1.3f)
+            minLines = 2
+        }
+        card.addView(info, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(14) })
+
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in 0 until 3) {
+            val seg = View(this)
+            segments += seg
+            bar.addView(seg, LinearLayout.LayoutParams(0, dp(4), 1f).also {
+                if (i > 0) it.marginStart = dp(6)
+            })
+        }
+        card.addView(bar, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(16) })
+        return card
+    }
+
+    // ── Izin ──────────────────────────────────────────────────────────
+    private fun buildPermission(
+        icon: IconView.Icon, title: String, sub: String, action: () -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            isClickable = true; isFocusable = true
+            background = Ui.ripple(Ui.alpha(p.accent, 60), glass(18), dp(18).toFloat())
+            pressable(0.97f)
+            setOnClickListener { it.haptic(); action() }
+        }
+        val iconBox = FrameLayout(this).apply {
+            background = Ui.rect(Ui.alpha(p.accent, 26), dp(14).toFloat(), Ui.alpha(p.accent, 70), dp(1))
+        }
+        iconBox.addView(IconView(this, icon, p.accent), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        row.addView(iconBox, LinearLayout.LayoutParams(dp(46), dp(46)))
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).also { it.marginStart = dp(14); it.marginEnd = dp(8) }
+        }
+        col.addView(TextView(this).apply {
+            text = title; textSize = 14.5f
+            setTextColor(p.text)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        })
+        col.addView(TextView(this).apply {
+            text = sub; textSize = 11.5f
+            setTextColor(Ui.alpha(p.text, 125))
+            setPadding(0, dp(3), 0, 0)
+        })
+        row.addView(col)
+
+        val trailBox = FrameLayout(this)
+        val trailIcon = IconView(this, IconView.Icon.CHEVRON, Ui.alpha(p.text, 150), 2.4f)
+        trailBox.addView(trailIcon, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+        row.addView(trailBox, LinearLayout.LayoutParams(dp(28), dp(28)))
+
+        permRows += PermRow(row, trailBox, trailIcon)
+        return row
+    }
+
+    // ── Tombol matikan ────────────────────────────────────────────────
     private fun buildStopButton(): View {
         val btn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-1, dp(54))
-            background = GradientDrawable().apply {
-                setColor(RED_BG)
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.argb(55, 255, 70, 90))
-            }
             isClickable = true; isFocusable = true
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        }
-
-        val stopDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).also {
-                it.rightMargin = dp(12)
+            background = Ui.ripple(
+                Ui.alpha(danger, 60),
+                Ui.grad(
+                    intArrayOf(Ui.alpha(danger, 40), Ui.alpha(danger, 16)),
+                    GradientDrawable.Orientation.TOP_BOTTOM, dp(18).toFloat(), Ui.alpha(danger, 100), dp(1)
+                ),
+                dp(18).toFloat()
+            )
+            pressable(0.97f)
+            setOnClickListener {
+                it.haptic()
+                stopService(Intent(this@MainActivity, ScannerService::class.java))
+                info.typeText("Floating scanner dimatikan.")
+                handler.postDelayed({ refreshStates() }, 350L)
             }
-            background = GradientDrawable().apply {
-                setColor(RED); cornerRadius = dp(2).toFloat()
-            }
         }
-        btn.addView(stopDot)
-
+        btn.addView(IconView(this, IconView.Icon.STOP, danger),
+            LinearLayout.LayoutParams(dp(14), dp(14)).also { it.marginEnd = dp(12) })
         btn.addView(TextView(this).apply {
-            text = "MATIKAN SCANNER"
-            textSize = 12f
-            setTextColor(RED)
-            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
-            letterSpacing = .10f
-            gravity = Gravity.CENTER
+            text = "MATIKAN SCANNER"; textSize = 12.5f
+            setTextColor(danger)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.12f
         })
-
-        btn.setOnClickListener {
-            stopService(Intent(this, ScannerService::class.java))
-            info.typeText("■ Floating scanner dimatikan.")
-        }
-        btn.setOnTouchListener { v, e ->
-            when (e.action) {
-                android.view.MotionEvent.ACTION_DOWN ->
-                    v.animate().scaleX(0.96f).scaleY(0.96f).alpha(0.80f).setDuration(70).start()
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL ->
-                    v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(130).start()
-            }
-            false
-        }
+        stopBtn = btn
+        btn.minimumHeight = dp(56)
         return btn
     }
 
     // ── Footer ────────────────────────────────────────────────────────
-    private fun buildFooter(): LinearLayout {
+    private fun buildFooter(): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
         }
-        // Divider
         col.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(1)).also {
-                it.gravity = Gravity.CENTER_HORIZONTAL
-                it.bottomMargin = dp(16)
-            }
-            background = GradientDrawable().apply {
-                setColor(Color.argb(55, 0, 232, 122))
-            }
+            background = Ui.grad(
+                intArrayOf(Color.TRANSPARENT, Ui.alpha(p.accent, 120), Color.TRANSPARENT),
+                GradientDrawable.Orientation.LEFT_RIGHT, 0f
+            )
+        }, LinearLayout.LayoutParams(dp(120), dp(1)).also { it.bottomMargin = dp(18) })
+        col.addView(TextView(this).apply {
+            text = "DEVELOPER"; textSize = 9f
+            setTextColor(Ui.alpha(p.text, 110)); letterSpacing = 0.26f
+            gravity = Gravity.CENTER
         })
         col.addView(TextView(this).apply {
-            text = "DEVELOPER"
-            textSize = 9f
-            setTextColor(TEXT2)
+            text = "FARHAN KAUTSAR"; textSize = 15f
+            setTextColor(p.accent)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.06f
             gravity = Gravity.CENTER
-            letterSpacing = .22f
+            setPadding(0, dp(6), 0, 0)
         })
-        col.addView(spacer(dp(6)))
         col.addView(TextView(this).apply {
-            text = "FARHAN KAUTSAR"
-            textSize = 15f
-            setTextColor(ACCENT)
+            text = "PRIVATE TOOL  ·  SCANER AI"; textSize = 9f
+            setTextColor(Ui.alpha(p.accent, 90)); letterSpacing = 0.18f
             gravity = Gravity.CENTER
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setShadowLayer(dp(10).toFloat(), 0f, 0f, Color.argb(55, 0, 232, 122))
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        })
-        col.addView(spacer(dp(8)))
-        col.addView(TextView(this).apply {
-            text = "◈  PRIVATE TOOL  ·  SCANER AI"
-            textSize = 9f
-            setTextColor(Color.argb(60, 0, 232, 122))
-            gravity = Gravity.CENTER
-            letterSpacing = .14f
+            setPadding(0, dp(10), 0, 0)
         })
         return col
     }
 
-    // ── Section label ─────────────────────────────────────────────────
-    private fun sectionLabel(text: String): LinearLayout {
+    // ── Util ──────────────────────────────────────────────────────────
+    private fun sectionLabel(text: String): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        // Accent bar
         row.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(3), dp(13)).also { it.rightMargin = dp(10) }
-            background = GradientDrawable().apply {
-                setColor(ACCENT); cornerRadius = dp(2).toFloat()
-            }
-        })
+            background = Ui.grad(
+                intArrayOf(p.accent, p.accent2), GradientDrawable.Orientation.TOP_BOTTOM, dp(2).toFloat()
+            )
+        }, LinearLayout.LayoutParams(dp(3), dp(14)).also { it.marginEnd = dp(10) })
         row.addView(TextView(this).apply {
-            this.text = text
-            textSize = 9f
-            setTextColor(MUTED)
-            letterSpacing = .22f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            this.text = text; textSize = 10f
+            setTextColor(Ui.alpha(p.text, 140))
+            letterSpacing = 0.24f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         })
         return row
     }
 
-    private fun spacer(h: Int): View = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(1, h)
+    private fun glowBlob(cx: Float, cy: Float, radiusDp: Float, c1: Int, c2: Int): View = View(this).apply {
+        background = GradientDrawable().apply {
+            gradientType = GradientDrawable.RADIAL_GRADIENT
+            gradientRadius = radiusDp * resources.displayMetrics.density
+            setGradientCenter(cx, cy)
+            colors = intArrayOf(c1, c2, Color.TRANSPARENT)
+        }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -515,7 +483,10 @@ class MainActivity : Activity() {
                 putExtra("projectionData", data)
             }
             startForegroundService(svc)
-            info.typeText("▶ Scanner aktif. Buka CloudSuite, tekan bubble ◈, lalu pilih AUTO atau MANUAL.")
+            info.typeText("Scanner aktif. Buka CloudSuite, tekan bubble AI, lalu pilih OTOMATIS atau MANUAL.")
+            // Service butuh sesaat untuk benar-benar memulai capture.
+            handler.postDelayed({ refreshStates() }, 700L)
+            handler.postDelayed({ refreshStates() }, 1800L)
         }
     }
 }

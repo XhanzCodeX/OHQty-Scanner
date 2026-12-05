@@ -20,6 +20,11 @@ import android.widget.FrameLayout
 import kotlin.math.PI
 import kotlin.math.sin
 
+/**
+ * Panel menu floating: bisa digeser (lewat header), di-resize (grip / pinch).
+ * Tampilan: tepi gradien tipis + kilau yang berputar pelan + glow lembut yang "bernapas".
+ * Hanya beberapa stroke per frame dan semua shader dibuat sekali.
+ */
 class FloatingPanel(
     context: Context,
     private val rain: View,
@@ -28,6 +33,7 @@ class FloatingPanel(
     private val baseWidthPx: Int,
     private val cornerPx: Float,
     private val accent: Int,
+    private val accent2: Int,
     initialScale: Float,
     private val onScaleChanged: (scale: Float, isFinal: Boolean) -> Unit
 ) : FrameLayout(context) {
@@ -47,33 +53,17 @@ class FloatingPanel(
         set(value) { field = value; invalidate() }
 
     private val gripSize = (dp(34f)).toInt()
-    private val bandPx = dp(32f)
-
     private val rect = RectF()
 
-    // Softer glow — no harsh neon overload
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; color = accent
-    }
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; color = accent; strokeWidth = dp(1.5f)
-    }
-    private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = dp(2.5f)
-    }
-    private val scanPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = LinearGradient(
-            0f, 0f, 0f, bandPx,
-            intArrayOf(withAlpha(accent, 0), withAlpha(accent, 50), withAlpha(accent, 0)),
-            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
-        )
-    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = accent }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1.2f) }
+    private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1.8f) }
     private var sweepShader: SweepGradient? = null
     private val sweepMatrix = Matrix()
     private var phase = 0f
 
     private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 3600L
+        duration = 6000L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
         addUpdateListener { phase = it.animatedValue as Float; invalidate() }
@@ -135,9 +125,12 @@ class FloatingPanel(
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return
         sweepShader = SweepGradient(w / 2f, h / 2f,
-            intArrayOf(withAlpha(accent, 0), withAlpha(accent, 0), withAlpha(accent, 160), Color.WHITE, withAlpha(accent, 0)),
-            floatArrayOf(0f, 0.55f, 0.88f, 0.985f, 1f))
+            intArrayOf(withAlpha(accent, 0), withAlpha(accent, 0), withAlpha(accent2, 150), Color.WHITE, withAlpha(accent, 0)),
+            floatArrayOf(0f, 0.6f, 0.9f, 0.985f, 1f))
         sweepPaint.shader = sweepShader
+        borderPaint.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(),
+            intArrayOf(withAlpha(accent, 190), withAlpha(accent2, 60), withAlpha(accent, 130)),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -145,21 +138,16 @@ class FloatingPanel(
         val w = width.toFloat(); val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val r = cornerPx * panelScale
-        // Scanline
-        canvas.save()
-        canvas.translate(0f, phase * (h + bandPx) - bandPx)
-        canvas.drawRect(0f, 0f, w, bandPx, scanPaint)
-        canvas.restore()
-        // Softer glow
         val breathe = 0.5f + 0.5f * sin(phase * 2.0 * PI).toFloat()
-        val boost = if (dragging) 1.5f else 1f
-        val inset = dp(1f); rect.set(inset, inset, w - inset, h - inset)
-        for (layer in arrayOf(floatArrayOf(dp(8f), 18f), floatArrayOf(dp(4f), 40f), floatArrayOf(dp(2f), 80f))) {
-            glowPaint.strokeWidth = layer[0]
-            glowPaint.alpha = (layer[1] * breathe * boost).toInt().coerceIn(0, 255)
-            canvas.drawRoundRect(rect, r, r, glowPaint)
-        }
-        borderPaint.alpha = 200
+        val boost = if (dragging) 1.8f else 1f
+        val inset = dp(0.8f); rect.set(inset, inset, w - inset, h - inset)
+        // glow lembut di dalam tepi
+        glowPaint.strokeWidth = dp(7f)
+        glowPaint.alpha = (16 * (0.6f + breathe * 0.6f) * boost).toInt().coerceIn(0, 255)
+        canvas.drawRoundRect(rect, r, r, glowPaint)
+        glowPaint.strokeWidth = dp(2.5f)
+        glowPaint.alpha = (34 * (0.6f + breathe * 0.6f) * boost).toInt().coerceIn(0, 255)
+        canvas.drawRoundRect(rect, r, r, glowPaint)
         canvas.drawRoundRect(rect, r, r, borderPaint)
         sweepShader?.let {
             sweepMatrix.setRotate(phase * 360f, w / 2f, h / 2f); it.setLocalMatrix(sweepMatrix)

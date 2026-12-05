@@ -24,6 +24,8 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
 import android.view.MotionEvent
 import android.content.pm.ServiceInfo
 import android.view.WindowManager
@@ -68,7 +70,9 @@ class ScannerService : Service() {
     private var projectionCallback: MediaProjection.Callback? = null
     private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
-    private var bubble: TextView? = null
+    private var bubble: BubbleView? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private val menuAnimItems = mutableListOf<View>()
     private var panel: FloatingPanel? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var menuContent: LinearLayout? = null
@@ -76,7 +80,6 @@ class ScannerService : Service() {
     private var menuX = -1
     private var menuY = -1
     private var menuScale = 1f
-    private var bubblePulse: ValueAnimator? = null
     private var status: TextView? = null
     private lateinit var wm: WindowManager
     private var pages = 0
@@ -84,6 +87,16 @@ class ScannerService : Service() {
     private val maxPages = 120
     private val neon = Color.rgb(0, 232, 122)
     private val dark = Color.rgb(5, 12, 8)
+    private val overlayFlags =
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+    companion object {
+        /** True selama screen capture benar-benar berjalan (dipakai MainActivity untuk status izin). */
+        @Volatile var captureActive = false
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -153,6 +166,7 @@ class ScannerService : Service() {
             // Android 14+ mewajibkan callback sebelum VirtualDisplay dibuat.
             projectionCallback = object : MediaProjection.Callback() {
                 override fun onStop() {
+                    captureActive = false
                     handler.post {
                         update("SCREEN CAPTURE BERHENTI • aktifkan ulang dari aplikasi")
                         display?.release()
@@ -168,7 +182,8 @@ class ScannerService : Service() {
             reader = ImageReader.newInstance(dm.widthPixels, dm.heightPixels, PixelFormat.RGBA_8888, 3)
             display = projection?.createVirtualDisplay("OHQtyCapture", dm.widthPixels, dm.heightPixels,
                 dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader?.surface, null, handler)
-            update("SCREEN CAPTURE AKTIF • pilih AUTO atau MANUAL")
+            captureActive = true
+            update("SCREEN CAPTURE AKTIF • pilih OTOMATIS atau MANUAL")
         } catch (e: Exception) {
             update("CAPTURE GAGAL • ${e.message ?: "izinkan screen capture ulang"}")
         }
@@ -180,47 +195,35 @@ class ScannerService : Service() {
                    else WindowManager.LayoutParams.TYPE_PHONE
         if (bubble != null) return
 
-        val bubbleParams = WindowManager.LayoutParams(
-            dp(62), dp(62), type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
+        // Jendela 76dp: badan bubble 52dp + ruang untuk gelombang pulse.
+        val bp = WindowManager.LayoutParams(
+            dp(76), dp(76), type, overlayFlags, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            x = dp(12)
+            x = dp(2)
         }
+        bubbleParams = bp
 
-        val newBubble = TextView(this).apply {
-            text = "◈\nAI"
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setTextColor(currentAccent())
-            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
-            setShadowLayer(dp(16).toFloat(), 0f, 0f, currentAccent())
+        val newBubble = BubbleView(this, currentPal()).apply {
             alpha = bubbleOpacity / 100f
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(menuBackground())
-                setStroke(dp(2), currentAccent())
-            }
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             setOnClickListener { toggleMenu() }
-            // Bisa dipindahkan agar tidak menutupi tombol pada halaman target.
-            setOnTouchListener(object : android.view.View.OnTouchListener {
+            // Bisa dipindahkan; saat dilepas menempel ke tepi layar terdekat.
+            setOnTouchListener(object : View.OnTouchListener {
                 private var downX = 0f
                 private var downY = 0f
                 private var startX = 0
                 private var startY = 0
                 private var dragged = false
-                override fun onTouch(v: android.view.View, event: MotionEvent): Boolean {
-                    when (event.action) {
+                override fun onTouch(v: View, event: MotionEvent): Boolean {
+                    val dm = resources.displayMetrics
+                    when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            downX = event.rawX
-                            downY = event.rawY
-                            startX = bubbleParams.x
-                            startY = bubbleParams.y
+                            downX = event.rawX; downY = event.rawY
+                            startX = bp.x; startY = bp.y
                             dragged = false
+                            v.animate().cancel()
+                            v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(90)
+                                .setInterpolator(DecelerateInterpolator()).start()
                             return false
                         }
                         MotionEvent.ACTION_MOVE -> {
@@ -228,14 +231,17 @@ class ScannerService : Service() {
                             val dy = (event.rawY - downY).toInt()
                             if (kotlin.math.abs(dx) > dp(5) || kotlin.math.abs(dy) > dp(5)) dragged = true
                             if (dragged) {
-                                bubbleParams.x = (startX - dx).coerceAtLeast(0)
-                                bubbleParams.y = startY + dy
-                                try { wm.updateViewLayout(v, bubbleParams) } catch (_: Exception) {}
+                                val maxY = (dm.heightPixels / 2 - bp.height / 2).coerceAtLeast(0)
+                                bp.x = (startX - dx).coerceIn(0, (dm.widthPixels - bp.width).coerceAtLeast(0))
+                                bp.y = (startY + dy).coerceIn(-maxY, maxY)
+                                try { wm.updateViewLayout(v, bp) } catch (_: Exception) {}
                                 return true
                             }
                         }
-                        MotionEvent.ACTION_UP -> {
-                            if (dragged) return true
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(260)
+                                .setInterpolator(OvershootInterpolator(2.2f)).start()
+                            if (dragged) { snapBubbleToEdge(v); return true }
                         }
                     }
                     return false
@@ -244,12 +250,10 @@ class ScannerService : Service() {
         }
 
         try {
-            wm.addView(newBubble, bubbleParams)
+            wm.addView(newBubble, bp)
             bubble = newBubble
-            startBubblePulse(newBubble)
             buildMenu(type)
         } catch (e: Exception) {
-            bubblePulse?.cancel()
             try { if (newBubble.isAttachedToWindow) wm.removeView(newBubble) } catch (_: Exception) {}
             try { panel?.let { if (it.isAttachedToWindow) wm.removeView(it) } } catch (_: Exception) {}
             bubble = null
@@ -258,242 +262,278 @@ class ScannerService : Service() {
         }
     }
 
-    private fun startBubblePulse(target: TextView) {
-        bubblePulse?.cancel()
-        val accent = currentAccent()
-        bubblePulse = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1400L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { va ->
-                val t = va.animatedValue as Float
-                // Pulse scale
-                val s = 1f + 0.08f * t
-                target.scaleX = s
-                target.scaleY = s
-                // Glow intensifies
-                val glowR = dp(8 + (20 * t).toInt()).toFloat()
-                target.setShadowLayer(glowR, 0f, 0f, accent)
-                // Border alpha breathing
-                val strokeAlpha = (140 + (115 * t)).toInt().coerceIn(0, 255)
-                target.background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(menuBackground())
-                    setStroke(dp(2), Color.argb(strokeAlpha,
-                        Color.red(accent), Color.green(accent), Color.blue(accent)))
-                }
+    /** Geser halus ke tepi kiri/kanan terdekat setelah bubble dilepas. */
+    private fun snapBubbleToEdge(v: View) {
+        val bp = bubbleParams ?: return
+        val dm = resources.displayMetrics
+        val centerFromRight = bp.x + bp.width / 2
+        val toRight = centerFromRight < dm.widthPixels / 2
+        val targetX = if (toRight) dp(2) else (dm.widthPixels - bp.width - dp(2)).coerceAtLeast(0)
+        val sx = bp.x
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 300L
+            interpolator = DecelerateInterpolator(2.2f)
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                bp.x = (sx + (targetX - sx) * t).toInt()
+                try { wm.updateViewLayout(v, bp) } catch (_: Exception) {}
             }
             start()
         }
     }
 
-    private fun buildMenu(type: Int) {
-        val accent = currentAccent()
-        val bgColor = menuBackground()
-        val bgDark = Color.rgb(
-            (Color.red(bgColor) * 0.6f).toInt(),
-            (Color.green(bgColor) * 0.6f).toInt(),
-            (Color.blue(bgColor) * 0.6f).toInt()
-        )
+    private fun currentPal() = Ui.palette(menuStyle)
 
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, 0)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-        }
+    private fun menuBaseWidth() =
+        minOf(dp(300), resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(220))
+
+    private fun buildMenu(type: Int) {
+        val pal = currentPal()
+        val accent = pal.accent
+        val baseW = menuBaseWidth()
+        val dm = resources.displayMetrics
+        menuAnimItems.clear()
+
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         menuContent = content
 
-        // ── Header bar ────────────────────────────────────────────────
+        // ── Header (area drag) ────────────────────────────────────────
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(12), dp(14))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(
-                    Color.argb(0xFF, 0, 40, 10),
-                    Color.argb(0xFF, 0, 20, 5)
-                )
-            ).also {
-                it.cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(),
-                    dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f)
-            }
+            setPadding(dp(14), dp(14), dp(10), dp(12))
             setOnTouchListener(panelDragListener())
         }
-        // Logo hex icon with glow
-        header.addView(TextView(this).apply {
-            text = "⬡"
-            textSize = 20f
-            setTextColor(accent)
-            setShadowLayer(dp(12).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-            setPadding(0, 0, dp(10), 0)
-            gravity = Gravity.CENTER_VERTICAL
-        })
-        // Title col
+        val logo = FrameLayout(this).apply {
+            background = Ui.grad(
+                intArrayOf(Ui.alpha(accent, 70), Ui.alpha(pal.accent2, 24)),
+                GradientDrawable.Orientation.TL_BR, dp(12).toFloat(), Ui.alpha(accent, 120), dp(1)
+            )
+        }
+        logo.addView(IconView(this, IconView.Icon.HEX, accent),
+            FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        header.addView(logo, LinearLayout.LayoutParams(dp(38), dp(38)))
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).also { it.marginStart = dp(12) }
         }
-        titleCol.addView(GlitchTextView(this).apply {
-            text = menuTitle
-            textSize = 16f
-            setTextColor(accent)
-            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
-            setShadowLayer(dp(10).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+        titleCol.addView(TextView(this).apply {
+            text = menuTitle; textSize = 15f
+            setTextColor(pal.text)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            letterSpacing = .06f
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
         })
         titleCol.addView(TextView(this).apply {
-            text = "ITEM QTY SCANNER"
-            textSize = 9f
-            setTextColor(Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            letterSpacing = .14f
+            text = "ITEM QTY SCANNER"; textSize = 9f
+            setTextColor(Ui.alpha(accent, 175))
+            letterSpacing = .18f
             setPadding(0, dp(2), 0, 0)
         })
         header.addView(titleCol)
-        // Drag grip dots - more visible
-        header.addView(TextView(this).apply {
-            text = "⠿"
-            textSize = 18f
-            setTextColor(Color.argb(130, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            setPadding(dp(8), 0, dp(2), 0)
-            gravity = Gravity.CENTER_VERTICAL
-        })
+        header.addView(IconView(this, IconView.Icon.GRIP, Ui.alpha(pal.text, 95)),
+            LinearLayout.LayoutParams(dp(22), dp(28)))
         content.addView(header)
 
-        // ── Thin accent divider ───────────────────────────────────────
-        content.addView(android.view.View(this).apply {
+        content.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1))
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.TRANSPARENT, accent, Color.TRANSPARENT))
+            background = Ui.grad(
+                intArrayOf(Color.TRANSPARENT, Ui.alpha(accent, 110), Color.TRANSPARENT),
+                GradientDrawable.Orientation.LEFT_RIGHT, 0f
+            )
         })
 
-        // ── Buttons area ──────────────────────────────────────────────
-        val btnArea = LinearLayout(this).apply {
+        // ── Body ──────────────────────────────────────────────────────
+        val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(12), dp(10), dp(14))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(0xF2, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor)))
-                cornerRadii = floatArrayOf(0f, 0f, 0f, 0f,
-                    dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat())
-            }
+            setPadding(dp(12), dp(12), dp(12), dp(10))
         }
 
-        btnArea.addView(menuButton("⚡", "OTOMATIS", "Scan halaman & hitung semua record", accent) {
+        val primary = primaryButton("OTOMATIS", "Scan halaman & hitung record", pal) {
             hideMenu(); autoScan()
-        })
-        btnArea.addView(menuButton("⌖", "MANUAL", "Kalkulator input manual", accent) {
-            hideMenu(); showCalculator()
-        })
-        btnArea.addView(menuButton("◉", "RESET HASIL", "Kosongkan hasil scan", accent) {
-            if (busy.get()) update("SCAN MASIH BERJALAN • reset ditolak")
-            else {
-                records.clear(); recordCounter = 0; pageFingerprints.clear()
-                pages = 0; lastPage = ""
-                update("HASIL DIRESET • 0 record • TOTAL 0.0")
-            }
-        })
-        btnArea.addView(menuButton("⚙", "PENGATURAN", "Tema, ikon, nama menu", accent) { showSettings() })
-        btnArea.addView(menuButton("✦", "CHAT AI", "Tanya & ngobrol dengan AI", accent) {
-            hideMenu(); showChatAI()
-        })
-
-        // ── Status box with animated border ───────────────────────────
-        val statusBg = GradientDrawable().apply {
-            setColor(Color.argb(35, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            cornerRadius = dp(10).toFloat()
-            setStroke(dp(1), Color.argb(80, Color.red(accent), Color.green(accent), Color.blue(accent)))
         }
-        status = TextView(this).apply {
-            text = "● SYSTEM READY  •  PILIH MODE SCAN"
-            textSize = 10f
-            setTextColor(Color.argb(210, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            setPadding(dp(10), dp(10), dp(10), dp(8))
-            background = statusBg
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+        body.addView(primary, LinearLayout.LayoutParams(-1, -2))
+
+        fun tileRow(left: View, right: View): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) }
+            addView(left, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(right, LinearLayout.LayoutParams(0, -2, 1f).also { it.marginStart = dp(8) })
+        }
+
+        val row1 = tileRow(
+            menuTile(IconView.Icon.CALC, "MANUAL", "Kalkulator", pal) { hideMenu(); showCalculator() },
+            menuTile(IconView.Icon.SPARKLE, "CHAT AI", "Tanya & ngobrol", pal) { hideMenu(); showChatAI() }
+        )
+        val row2 = tileRow(
+            menuTile(IconView.Icon.RESET, "RESET", "Kosongkan hasil", pal) {
+                if (busy.get()) update("SCAN MASIH BERJALAN • reset ditolak")
+                else {
+                    records.clear(); recordCounter = 0; pageFingerprints.clear()
+                    pages = 0; lastPage = ""
+                    update("HASIL DIRESET • 0 record • TOTAL 0.0")
+                }
+            },
+            menuTile(IconView.Icon.SLIDERS, "PENGATURAN", "Tema & ikon", pal) { showSettings() }
+        )
+        body.addView(row1)
+        body.addView(row2)
+
+        // ── Status pill ───────────────────────────────────────────────
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = Ui.rect(Ui.alpha(accent, 18), dp(12).toFloat(), Ui.alpha(accent, 50), dp(1))
             layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(10) }
         }
-        // Animate status border
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2000L; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { va ->
-                val t = va.animatedValue as Float
-                val a = (50 + (120 * t)).toInt()
-                statusBg.setStroke(dp(1), Color.argb(a, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            }
-            start()
+        statusRow.addView(PulseDot(this, accent),
+            LinearLayout.LayoutParams(dp(14), dp(14)).also { it.marginEnd = dp(10) })
+        status = TextView(this).apply {
+            text = "SIAP • PILIH MODE SCAN"
+            textSize = 10.5f
+            setTextColor(Ui.alpha(pal.text, 215))
+            typeface = android.graphics.Typeface.MONOSPACE
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        btnArea.addView(status)
+        statusRow.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(statusRow)
 
-        // ── Divider before close ──────────────────────────────────────
-        btnArea.addView(android.view.View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, 1).also { it.topMargin = dp(12); it.bottomMargin = dp(2) }
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.TRANSPARENT,
-                    Color.argb(60, Color.red(accent), Color.green(accent), Color.blue(accent)),
-                    Color.TRANSPARENT))
-        })
-
-        // ── Close button (centered, cleaner) ──────────────────────────
-        val closeBtn = TextView(this).apply {
-            text = "✕  TUTUP MENU"
-            textSize = 11.5f
+        // ── Tutup ─────────────────────────────────────────────────────
+        val closeBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setTextColor(Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
-            letterSpacing = .10f
-            setPadding(dp(10), dp(10), dp(10), dp(2))
+            setPadding(dp(10), dp(12), dp(10), dp(6))
             isClickable = true; isFocusable = true
-            setOnClickListener { hideMenu() }
-            setOnTouchListener { v, e ->
-                when (e.action) {
-                    MotionEvent.ACTION_DOWN -> v.animate().alpha(0.5f).scaleX(0.95f).scaleY(0.95f).setDuration(60).start()
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(120).start()
-                }
-                false
-            }
-            layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(2) }
+            pressable(0.94f)
+            setOnClickListener { it.haptic(); hideMenu() }
         }
-        btnArea.addView(closeBtn)
-        content.addView(btnArea)
+        closeBtn.addView(IconView(this, IconView.Icon.CLOSE, Ui.alpha(pal.text, 130), 2.4f),
+            LinearLayout.LayoutParams(dp(12), dp(12)).also { it.marginEnd = dp(8) })
+        closeBtn.addView(TextView(this).apply {
+            text = "TUTUP MENU"; textSize = 10.5f
+            setTextColor(Ui.alpha(pal.text, 140))
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            letterSpacing = .16f
+        })
+        body.addView(closeBtn, LinearLayout.LayoutParams(-1, -2))
+        content.addView(body)
 
+        menuAnimItems.addAll(listOf(header, primary, row1, row2, statusRow, closeBtn))
+
+        // ── Panel ─────────────────────────────────────────────────────
         val rain = MatrixRainView(this).apply {
-            alpha = 0.4f
+            alpha = 0.16f
+            frameDelay = 90L
             setColor(accent)
         }
-        val grip = TextView(this).apply {
-            text = "◢"
-            textSize = 14f
-            gravity = Gravity.END or Gravity.BOTTOM
-            setPadding(0, 0, dp(5), dp(2))
-            setTextColor(accent)
-            alpha = 0.7f
-            setShadowLayer(dp(5).toFloat(), 0f, 0f, accent)
+        val grip = IconView(this, IconView.Icon.RESIZE, Ui.alpha(accent, 170)).apply {
+            setPadding(dp(12), dp(12), dp(5), dp(5))
         }
         val newPanel = FloatingPanel(
-            this, rain, content, grip, dp(292), dp(14).toFloat(), accent, menuScale
+            this, rain, content, grip, baseW, dp(20).toFloat(), accent, pal.accent2, menuScale
         ) { s, done -> onPanelScaled(s, done) }
+        newPanel.background = Ui.grad(
+            intArrayOf(
+                Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.55f), 244),
+                Ui.alpha(pal.bgDeep, 246)
+            ),
+            GradientDrawable.Orientation.TOP_BOTTOM, 0f
+        )
         newPanel.visibility = View.GONE
         menuOpen = false
 
-        val dm = resources.displayMetrics
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
+            overlayFlags, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = if (menuX >= 0) menuX else (dm.widthPixels - (dp(286) * menuScale).toInt() - dp(82)).coerceAtLeast(dp(8))
+            x = if (menuX >= 0) menuX else (dm.widthPixels - (baseW * menuScale).toInt() - dp(90)).coerceAtLeast(dp(8))
             y = if (menuY >= 0) menuY else (dm.heightPixels / 2 - dp(170)).coerceAtLeast(dp(24))
         }
         panelParams = params
         panel = newPanel
         wm.addView(newPanel, params)
         clampPanel(params, newPanel)
+    }
+
+    /** Tombol utama (CTA) berwarna gradien penuh. */
+    private fun primaryButton(title: String, subtitle: String, pal: Ui.Palette, action: () -> Unit): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(14), dp(12), dp(14))
+            isClickable = true; isFocusable = true
+            background = Ui.ripple(
+                Ui.alpha(pal.onAccent, 60),
+                Ui.grad(intArrayOf(pal.accent, pal.accent2), GradientDrawable.Orientation.LEFT_RIGHT, dp(16).toFloat()),
+                dp(16).toFloat()
+            )
+            val chip = FrameLayout(this@ScannerService).apply {
+                background = Ui.rect(Ui.alpha(pal.onAccent, 34), dp(12).toFloat())
+            }
+            chip.addView(IconView(this@ScannerService, IconView.Icon.BOLT, pal.onAccent),
+                FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            addView(chip, LinearLayout.LayoutParams(dp(38), dp(38)))
+            val col = LinearLayout(this@ScannerService).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).also { it.marginStart = dp(12) }
+            }
+            col.addView(TextView(this@ScannerService).apply {
+                text = title; textSize = 14.5f
+                setTextColor(pal.onAccent)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                letterSpacing = .06f
+            })
+            col.addView(TextView(this@ScannerService).apply {
+                text = subtitle; textSize = 10f
+                setTextColor(Ui.alpha(pal.onAccent, 205))
+                setPadding(0, dp(2), 0, 0)
+            })
+            addView(col)
+            addView(IconView(this@ScannerService, IconView.Icon.CHEVRON, Ui.alpha(pal.onAccent, 215), 2.4f),
+                LinearLayout.LayoutParams(dp(18), dp(18)))
+            pressable(0.97f)
+            setOnClickListener { it.haptic(); action() }
+        }
+
+    /** Kartu aksi kecil untuk grid 2 kolom. */
+    private fun menuTile(
+        icon: IconView.Icon, title: String, subtitle: String, pal: Ui.Palette, action: () -> Unit
+    ): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        isClickable = true; isFocusable = true
+        background = Ui.ripple(
+            Ui.alpha(pal.accent, 70),
+            Ui.grad(
+                intArrayOf(Ui.alpha(pal.surfaceHi, 215), Ui.alpha(pal.surface, 215)),
+                GradientDrawable.Orientation.TOP_BOTTOM, dp(14).toFloat(), Ui.alpha(pal.accent, 48), dp(1)
+            ),
+            dp(14).toFloat()
+        )
+        val chip = FrameLayout(this@ScannerService).apply {
+            background = Ui.rect(Ui.alpha(pal.accent, 30), dp(10).toFloat())
+        }
+        chip.addView(IconView(this@ScannerService, icon, pal.accent),
+            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+        addView(chip, LinearLayout.LayoutParams(dp(32), dp(32)))
+        addView(TextView(this@ScannerService).apply {
+            text = title; textSize = 12.5f
+            setTextColor(pal.text)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            letterSpacing = .05f
+            setPadding(0, dp(10), 0, 0)
+        })
+        addView(TextView(this@ScannerService).apply {
+            text = subtitle; textSize = 10f
+            setTextColor(Ui.alpha(pal.text, 125))
+            setPadding(0, dp(2), 0, 0)
+        })
+        pressable(0.95f)
+        setOnClickListener { it.haptic(); action() }
     }
 
     /** Jaga agar menu tidak keluar layar (header selalu bisa dijangkau). */
@@ -557,67 +597,47 @@ class ScannerService : Service() {
         }
     }
 
-    private fun menuButton(icon: String, title: String, subtitle: String, accent: Int, action: () -> Unit) =
-        LinearLayout(this).apply {
+    /** Tombol baris sederhana (dipakai overlay hasil). Gaya mengikuti tema aktif. */
+    private fun menuButton(icon: String, title: String, subtitle: String, accent: Int, action: () -> Unit): View {
+        val pal = currentPal()
+        return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(13), dp(14), dp(13))
             isClickable = true; isFocusable = true
-            val btnBg = GradientDrawable().apply {
-                setColor(Color.argb(60, Color.red(menuButtonBackground()),
-                    Color.green(menuButtonBackground()), Color.blue(menuButtonBackground())))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), Color.argb(65, Color.red(accent), Color.green(accent), Color.blue(accent)))
-            }
-            background = RippleDrawable(
-                ColorStateList.valueOf(Color.argb(100, Color.red(accent), Color.green(accent), Color.blue(accent))),
-                btnBg, null
+            background = Ui.ripple(
+                Ui.alpha(accent, 70),
+                Ui.grad(
+                    intArrayOf(Ui.alpha(pal.surfaceHi, 215), Ui.alpha(pal.surface, 215)),
+                    GradientDrawable.Orientation.TOP_BOTTOM, dp(14).toFloat(), Ui.alpha(accent, 55), dp(1)
+                ),
+                dp(14).toFloat()
             )
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-            // Icon badge - larger, more prominent
             addView(TextView(this@ScannerService).apply {
-                text = icon; textSize = 18f; setTextColor(accent)
-                setShadowLayer(dp(8).toFloat(), 0f, 0f, accent)
-                setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-                setPadding(0, 0, dp(14), 0)
+                text = icon; textSize = 16f; setTextColor(accent)
+                setPadding(0, 0, dp(12), 0)
                 gravity = Gravity.CENTER_VERTICAL
             })
-            // Text column
             val col = LinearLayout(this@ScannerService).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             }
             col.addView(TextView(this@ScannerService).apply {
-                text = title; textSize = 14f; setTextColor(accent)
-                typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
-                setShadowLayer(dp(4).toFloat(), 0f, 0f, accent)
-                setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-                letterSpacing = .02f
+                text = title; textSize = 13.5f; setTextColor(pal.text)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                letterSpacing = .05f
             })
             if (subtitle.isNotEmpty()) col.addView(TextView(this@ScannerService).apply {
                 text = subtitle; textSize = 10f
-                setTextColor(Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent)))
+                setTextColor(Ui.alpha(pal.text, 130))
                 setPadding(0, dp(3), 0, 0)
             })
             addView(col)
-            // Arrow - more visible
-            addView(TextView(this@ScannerService).apply {
-                text = "›"; textSize = 22f
-                setTextColor(Color.argb(120, Color.red(accent), Color.green(accent), Color.blue(accent)))
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), 0, 0, 0)
-            })
-            setOnClickListener { action() }
-            setOnTouchListener { v, e ->
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(60).start()
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                        v.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
-                }
-                false
-            }
+            pressable(0.97f)
+            setOnClickListener { it.haptic(); action() }
             layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) }
         }
+    }
 
     private fun toggleMenu() {
         if (menuOpen) hideMenu() else showMenu()
@@ -627,30 +647,33 @@ class ScannerService : Service() {
         val p = panel ?: return
         menuOpen = true
         p.animate().cancel()
+        p.alpha = 0f
+        p.scaleX = 0.9f
+        p.scaleY = 0.9f
+        menuAnimItems.forEach { it.animate().cancel(); it.alpha = 0f }
         p.visibility = View.VISIBLE
-        // Setelah ukuran diketahui, pastikan menu tidak keluar layar.
+        // Setelah ukuran diketahui: jaga di dalam layar, lalu mekar dari arah bubble.
         p.doOnNextLayout {
             val pp = panelParams
             if (pp != null) {
                 clampPanel(pp, p)
                 try { wm.updateViewLayout(p, pp) } catch (_: Exception) {}
             }
-        }
-        p.alpha = 0f
-        p.scaleX = 0.88f
-        p.scaleY = 0.88f
-        p.animate().alpha(1f).scaleX(1f).scaleY(1f)
-            .setDuration(260).setInterpolator(DecelerateInterpolator(1.6f)).start()
-        // Item masuk satu per satu dari kiri.
-        menuContent?.let { c ->
-            for (i in 0 until c.childCount) {
-                val v = c.getChildAt(i)
-                v.animate().cancel()
-                v.alpha = 0f
-                v.translationX = -dp(28).toFloat()
-                v.animate().alpha(1f).translationX(0f)
-                    .setStartDelay(50L + i * 55L).setDuration(280)
-                    .setInterpolator(DecelerateInterpolator(1.8f)).start()
+            val bp = bubbleParams
+            val dm = resources.displayMetrics
+            if (bp != null && pp != null) {
+                p.pivotX = (dm.widthPixels - bp.x - bp.width / 2f - pp.x).coerceIn(0f, p.width.toFloat())
+                p.pivotY = (dm.heightPixels / 2f + bp.y - pp.y).coerceIn(0f, p.height.toFloat())
+            }
+            if (!menuOpen) return@doOnNextLayout
+            p.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(260).setInterpolator(DecelerateInterpolator(2f)).start()
+            // Item naik satu per satu.
+            menuAnimItems.forEachIndexed { i, v ->
+                v.translationY = dp(10).toFloat()
+                v.animate().alpha(1f).translationY(0f)
+                    .setStartDelay(40L + i * 45L).setDuration(300)
+                    .setInterpolator(DecelerateInterpolator(2f)).start()
             }
         }
         bubble?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -661,7 +684,7 @@ class ScannerService : Service() {
         if (!menuOpen) return
         menuOpen = false
         p.animate().cancel()
-        p.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(170)
+        p.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(160)
             .setInterpolator(AccelerateDecelerateInterpolator())
             .withEndAction {
                 if (!menuOpen) {
@@ -698,7 +721,6 @@ class ScannerService : Service() {
                 cornerRadius = dp(16).toFloat()
                 setStroke(dp(2), accent)
             }
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
         }
 
         // ── Header: drag + judul + tombol resize ─────────────────────
@@ -759,7 +781,6 @@ class ScannerService : Service() {
             textSize = 16f
             setTextColor(accent)
             setShadowLayer(dp(8).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             setPadding(0, 0, dp(8), 0)
         })
         val titleCol = LinearLayout(this).apply {
@@ -772,7 +793,6 @@ class ScannerService : Service() {
             setTextColor(accent)
             typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
             setShadowLayer(dp(6).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             letterSpacing = .06f
         })
         titleCol.addView(TextView(this).apply {
@@ -841,7 +861,6 @@ class ScannerService : Service() {
                 setTextColor(textColor)
                 typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
                 if (type == 3) setShadowLayer(dp(8).toFloat(), 0f, 0f, accent)
-                setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
                 background = GradientDrawable().apply {
                     setColor(Color.argb(bgAlpha, Color.red(accent), Color.green(accent), Color.blue(accent)))
                     cornerRadius = dp(10).toFloat()
@@ -931,6 +950,7 @@ class ScannerService : Service() {
             baseWidth, WindowManager.LayoutParams.WRAP_CONTENT, type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
@@ -1086,7 +1106,6 @@ class ScannerService : Service() {
             textSize = 22f
             setTextColor(accent)
             setShadowLayer(dp(10).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             setPadding(0, 0, dp(12), 0)
         })
         headerBar.addView(LinearLayout(this).apply {
@@ -1277,26 +1296,12 @@ class ScannerService : Service() {
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else WindowManager.LayoutParams.TYPE_PHONE
         buildMenu(type)
+        bubble?.applyPalette(currentPal())
     }
 
-    private fun menuBackground(): Int = when (menuStyle) {
-        1 -> Color.rgb(4, 13, 25)
-        2 -> Color.rgb(15, 15, 18)
-        3 -> Color.rgb(22, 4, 6)
-        else -> Color.rgb(5, 12, 8)
-    }
-    private fun menuButtonBackground(): Int = when (menuStyle) {
-        1 -> Color.rgb(5, 23, 42)
-        2 -> Color.rgb(25, 25, 29)
-        3 -> Color.rgb(38, 6, 10)
-        else -> Color.rgb(10, 22, 14)
-    }
-    private fun currentAccent(): Int = when (menuStyle) {
-        1 -> Color.rgb(65, 190, 255)
-        2 -> Color.rgb(210, 210, 220)
-        3 -> Color.rgb(255, 45, 70)
-        else -> neon
-    }
+    private fun menuBackground(): Int = currentPal().bg
+    private fun menuButtonBackground(): Int = currentPal().surface
+    private fun currentAccent(): Int = currentPal().accent
 
     private var scanningOverlay: android.view.View? = null
 
@@ -1315,7 +1320,6 @@ class ScannerService : Service() {
                 cornerRadius = dp(18).toFloat()
                 setStroke(dp(2), accent)
             }
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
         }
 
         // Icon animasi berputar
@@ -1325,7 +1329,6 @@ class ScannerService : Service() {
             gravity = Gravity.CENTER
             setTextColor(accent)
             setShadowLayer(dp(14).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             layoutParams = LinearLayout.LayoutParams(-2, -2).also {
                 it.gravity = Gravity.CENTER_HORIZONTAL
                 it.bottomMargin = dp(12)
@@ -1350,7 +1353,6 @@ class ScannerService : Service() {
             setTextColor(accent)
             typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
             setShadowLayer(dp(6).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             letterSpacing = .10f
             layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = dp(4) }
         })
@@ -1427,6 +1429,7 @@ class ScannerService : Service() {
             dp(220), WindowManager.LayoutParams.WRAP_CONTENT, type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
@@ -1671,7 +1674,6 @@ class ScannerService : Service() {
             gravity = Gravity.CENTER
             setTextColor(accent)
             setShadowLayer(dp(10).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             background = GradientDrawable().apply {
                 setColor(Color.argb(40, Color.red(accent), Color.green(accent), Color.blue(accent)))
                 setStroke(dp(1), Color.argb(80, Color.red(accent), Color.green(accent), Color.blue(accent)))
@@ -1691,7 +1693,6 @@ class ScannerService : Service() {
             setTextColor(accent)
             typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
             setShadowLayer(dp(6).toFloat(), 0f, 0f, accent)
-            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             letterSpacing = .04f
         })
         textCol.addView(TextView(this).apply {
@@ -1781,7 +1782,6 @@ class ScannerService : Service() {
                     it.marginEnd = dp(10)
                     it.gravity = Gravity.CENTER_VERTICAL
                 }
-                setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             })
             // Nama item
             row.addView(TextView(this).apply {
@@ -1805,7 +1805,6 @@ class ScannerService : Service() {
                 setTextColor(accent)
                 typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
                 setShadowLayer(dp(4).toFloat(), 0f, 0f, accent)
-                setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
                 gravity = Gravity.END
             })
             itemListLayout.addView(row)
@@ -1859,7 +1858,6 @@ class ScannerService : Service() {
                     setTextColor(accent)
                     typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
                     setShadowLayer(dp(10).toFloat(), 0f, 0f, accent)
-                    setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
                 })
             })
             totalBox.addView(TextView(this).apply {
@@ -1867,7 +1865,6 @@ class ScannerService : Service() {
                 textSize = 28f
                 setTextColor(Color.argb(60, Color.red(accent), Color.green(accent), Color.blue(accent)))
                 setShadowLayer(dp(6).toFloat(), 0f, 0f, accent)
-                setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
             })
             container.addView(totalBox)
         }
@@ -1877,6 +1874,7 @@ class ScannerService : Service() {
             dp(300), WindowManager.LayoutParams.WRAP_CONTENT, type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
@@ -1940,7 +1938,6 @@ class ScannerService : Service() {
         header.addView(TextView(this).apply {
             text = "✦"; textSize = 16f; setTextColor(accent)
             setShadowLayer(dp(8).toFloat(), 0f, 0f, accent)
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             setPadding(0, 0, dp(8), 0)
         })
         val titleCol = LinearLayout(this).apply {
@@ -1952,7 +1949,6 @@ class ScannerService : Service() {
             textSize = 13f; setTextColor(accent)
             typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
             setShadowLayer(dp(6).toFloat(), 0f, 0f, accent)
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             letterSpacing = .06f
         })
         titleCol.addView(TextView(this).apply {
@@ -2057,7 +2053,6 @@ class ScannerService : Service() {
         val sendBtn = TextView(this).apply {
             text = "▶"; textSize = 18f; setTextColor(accent)
             setShadowLayer(dp(8).toFloat(), 0f, 0f, accent)
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             setPadding(dp(4), 0, 0, 0)
             isClickable = true; isFocusable = true
         }
@@ -2123,7 +2118,8 @@ class ScannerService : Service() {
         var chatH = (screenHeight * 0.75).toInt()
         val chatParams = WindowManager.LayoutParams(
             chatW, chatH, type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -2201,7 +2197,12 @@ class ScannerService : Service() {
 
     private fun update(message: String) {
         handler.post {
-            status?.text = "● $message"
+            status?.let {
+                it.text = message
+                it.animate().cancel()
+                it.alpha = 0.35f
+                it.animate().alpha(1f).setDuration(240).start()
+            }
         }
     }
     private fun rounded(color: Int, stroke: Int, width: Int) = GradientDrawable().apply {
@@ -2210,8 +2211,8 @@ class ScannerService : Service() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        captureActive = false
         scope.cancel()
-        bubblePulse?.cancel()
         try { bubble?.let { wm.removeView(it) } } catch (_: Exception) {}
         try { panel?.let { wm.removeView(it) } } catch (_: Exception) {}
         display?.release(); reader?.close()
