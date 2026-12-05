@@ -1217,30 +1217,20 @@ class ScannerService : Service() {
         }
 
         // click handlers
-        themeCards.forEachIndexed { idx, c ->
-            c.setOnClickListener {
-                it.haptic()
-                selectedTheme = idx
-                themeCards.forEachIndexed { i, old ->
-                    themeGrid.removeViewAt(i)
-                    val newCard = buildThemeCard(i)
-                    themeCards[i] = newCard
-                    themeGrid.addView(newCard, i, LinearLayout.LayoutParams(-1, -2)
-                        .also { lp -> if (i > 0) lp.topMargin = dp(8) })
-                    newCard.setOnClickListener { v ->
-                        v.haptic(); selectedTheme = i
-                        // rebuild all
-                        for (j in 0..3) {
-                            themeGrid.removeViewAt(0)
-                            val nc = buildThemeCard(j)
-                            themeCards[j] = nc
-                            themeGrid.addView(nc, j, LinearLayout.LayoutParams(-1, -2)
-                                .also { lp2 -> if (j > 0) lp2.topMargin = dp(8) })
-                        }
-                    }
+        fun rebuildThemeGrid() {
+            themeGrid.removeAllViews()
+            for (i in 0..3) {
+                val ci = i
+                val c = buildThemeCard(i)
+                c.setOnClickListener { v ->
+                    v.haptic()
+                    selectedTheme = ci
+                    rebuildThemeGrid()
                 }
+                themeGrid.addView(c, LinearLayout.LayoutParams(-1, -2).also { if (i > 0) it.topMargin = dp(8) })
             }
         }
+        rebuildThemeGrid()
         body.addView(themeGrid)
         body.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(20))
