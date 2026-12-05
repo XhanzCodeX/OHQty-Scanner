@@ -20,16 +20,6 @@ import android.widget.FrameLayout
 import kotlin.math.PI
 import kotlin.math.sin
 
-/**
- * Wadah menu floating dengan:
- *  - ukuran bisa diubah (tarik gagang ◢ di pojok kanan bawah, atau pinch 2 jari)
- *  - border neon dengan cahaya berputar + napas (glow)
- *  - garis scanline yang menyapu dari atas ke bawah
- *  - hujan matrix di latar belakang
- *
- * Isi (content) selalu di-layout dengan lebar dasar [baseWidthPx] lalu di-scale,
- * sehingga semua tombol/teks ikut membesar atau mengecil secara proporsional.
- */
 class FloatingPanel(
     context: Context,
     private val rain: View,
@@ -53,28 +43,28 @@ class FloatingPanel(
     var panelScale: Float = initialScale.coerceIn(MIN_SCALE, MAX_SCALE)
         private set
 
-    /** true saat panel sedang digeser: glow dibuat lebih terang. */
     var dragging: Boolean = false
-        set(value) {
-            field = value
-            invalidate()
-        }
+        set(value) { field = value; invalidate() }
 
     private val gripSize = (dp(34f)).toInt()
-    private val bandPx = dp(38f)
+    private val bandPx = dp(32f)
 
     private val rect = RectF()
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = accent }
+
+    // Softer glow — no harsh neon overload
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; color = accent
+    }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; color = accent; strokeWidth = dp(2f)
+        style = Paint.Style.STROKE; color = accent; strokeWidth = dp(1.5f)
     }
     private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = dp(3.5f)
+        style = Paint.Style.STROKE; strokeWidth = dp(2.5f)
     }
     private val scanPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = LinearGradient(
             0f, 0f, 0f, bandPx,
-            intArrayOf(withAlpha(accent, 0), withAlpha(accent, 80), withAlpha(accent, 0)),
+            intArrayOf(withAlpha(accent, 0), withAlpha(accent, 50), withAlpha(accent, 0)),
             floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
         )
     }
@@ -83,40 +73,28 @@ class FloatingPanel(
     private var phase = 0f
 
     private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 3200L
+        duration = 3600L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
-        addUpdateListener {
-            phase = it.animatedValue as Float
-            invalidate()
-        }
+        addUpdateListener { phase = it.animatedValue as Float; invalidate() }
     }
 
-    // ---- gestur ----
     private var resizing = false
-    private var startRawX = 0f
-    private var startRawY = 0f
-    private var startScale = 1f
-    private var startSum = 1f
+    private var startRawX = 0f; private var startRawY = 0f
+    private var startScale = 1f; private var startSum = 1f
 
     private val scaleDetector = ScaleGestureDetector(context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 setPanelScale(panelScale * detector.scaleFactor)
-                onScaleChanged(panelScale, false)
-                return true
+                onScaleChanged(panelScale, false); return true
             }
-
-            override fun onScaleEnd(detector: ScaleGestureDetector) {
-                onScaleChanged(panelScale, true)
-            }
+            override fun onScaleEnd(detector: ScaleGestureDetector) { onScaleChanged(panelScale, true) }
         })
 
     init {
         setWillNotDraw(false)
-        addView(rain)
-        addView(content)
-        addView(grip)
+        addView(rain); addView(content); addView(grip)
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
@@ -125,147 +103,95 @@ class FloatingPanel(
         }
     }
 
-    fun scaledWidth(): Int = (baseWidthPx * panelScale).toInt()
-    fun scaledHeight(): Int = (content.measuredHeight * panelScale).toInt()
+    fun scaledWidth() = (baseWidthPx * panelScale).toInt()
+    fun scaledHeight() = (content.measuredHeight * panelScale).toInt()
 
     fun setPanelScale(value: Float) {
         val s = value.coerceIn(MIN_SCALE, MAX_SCALE)
         if (s == panelScale) return
-        panelScale = s
-        invalidateOutline()
-        requestLayout()
-        invalidate()
+        panelScale = s; invalidateOutline(); requestLayout(); invalidate()
     }
 
-    // ---- layout ----
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        content.measure(
-            MeasureSpec.makeMeasureSpec(baseWidthPx, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-        )
+        content.measure(MeasureSpec.makeMeasureSpec(baseWidthPx, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val w = (baseWidthPx * panelScale).toInt()
         val h = (content.measuredHeight * panelScale).toInt()
-        rain.measure(
-            MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
-        )
-        grip.measure(
-            MeasureSpec.makeMeasureSpec(gripSize, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(gripSize, MeasureSpec.EXACTLY)
-        )
+        rain.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+        grip.measure(MeasureSpec.makeMeasureSpec(gripSize, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(gripSize, MeasureSpec.EXACTLY))
         setMeasuredDimension(w, h)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val w = right - left
-        val h = bottom - top
+        val w = right - left; val h = bottom - top
         rain.layout(0, 0, w, h)
         content.layout(0, 0, content.measuredWidth, content.measuredHeight)
-        content.pivotX = 0f
-        content.pivotY = 0f
-        content.scaleX = panelScale
-        content.scaleY = panelScale
+        content.pivotX = 0f; content.pivotY = 0f
+        content.scaleX = panelScale; content.scaleY = panelScale
         grip.layout(w - gripSize, h - gripSize, w, h)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return
-        sweepShader = SweepGradient(
-            w / 2f, h / 2f,
-            intArrayOf(
-                withAlpha(accent, 0), withAlpha(accent, 0),
-                withAlpha(accent, 200), Color.WHITE, withAlpha(accent, 0)
-            ),
-            floatArrayOf(0f, 0.55f, 0.88f, 0.985f, 1f)
-        )
+        sweepShader = SweepGradient(w / 2f, h / 2f,
+            intArrayOf(withAlpha(accent, 0), withAlpha(accent, 0), withAlpha(accent, 160), Color.WHITE, withAlpha(accent, 0)),
+            floatArrayOf(0f, 0.55f, 0.88f, 0.985f, 1f))
         sweepPaint.shader = sweepShader
     }
 
-    // ---- gambar efek ----
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
+        val w = width.toFloat(); val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val r = cornerPx * panelScale
-
-        // scanline menyapu ke bawah
+        // Scanline
         canvas.save()
         canvas.translate(0f, phase * (h + bandPx) - bandPx)
         canvas.drawRect(0f, 0f, w, bandPx, scanPaint)
         canvas.restore()
-
-        // glow bernapas (lebih terang saat digeser)
-        val breathe = 0.6f + 0.4f * sin(phase * 2.0 * PI).toFloat()
-        val boost = if (dragging) 1.7f else 1f
-        val inset = dp(1f)
-        rect.set(inset, inset, w - inset, h - inset)
-        val layers = arrayOf(floatArrayOf(dp(11f), 26f), floatArrayOf(dp(6f), 55f), floatArrayOf(dp(3f), 100f))
-        for (layer in layers) {
+        // Softer glow
+        val breathe = 0.5f + 0.5f * sin(phase * 2.0 * PI).toFloat()
+        val boost = if (dragging) 1.5f else 1f
+        val inset = dp(1f); rect.set(inset, inset, w - inset, h - inset)
+        for (layer in arrayOf(floatArrayOf(dp(8f), 18f), floatArrayOf(dp(4f), 40f), floatArrayOf(dp(2f), 80f))) {
             glowPaint.strokeWidth = layer[0]
             glowPaint.alpha = (layer[1] * breathe * boost).toInt().coerceIn(0, 255)
             canvas.drawRoundRect(rect, r, r, glowPaint)
         }
-
-        // border utama
-        borderPaint.alpha = 255
+        borderPaint.alpha = 200
         canvas.drawRoundRect(rect, r, r, borderPaint)
-
-        // cahaya yang berputar mengelilingi border
         sweepShader?.let {
-            sweepMatrix.setRotate(phase * 360f, w / 2f, h / 2f)
-            it.setLocalMatrix(sweepMatrix)
+            sweepMatrix.setRotate(phase * 360f, w / 2f, h / 2f); it.setLocalMatrix(sweepMatrix)
             canvas.drawRoundRect(rect, r, r, sweepPaint)
         }
     }
 
-    // ---- siklus hidup animasi ----
     private fun updateAnimator() {
-        if (isAttachedToWindow && visibility == View.VISIBLE) {
-            if (!animator.isStarted) animator.start()
-        } else {
-            animator.cancel()
-        }
+        if (isAttachedToWindow && visibility == VISIBLE) { if (!animator.isStarted) animator.start() }
+        else animator.cancel()
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        updateAnimator()
-    }
-
-    override fun onDetachedFromWindow() {
-        animator.cancel()
-        super.onDetachedFromWindow()
-    }
-
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); updateAnimator() }
+    override fun onDetachedFromWindow() { animator.cancel(); super.onDetachedFromWindow() }
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
         if (changedView === this) updateAnimator()
     }
 
-    // ---- sentuhan: pinch + gagang resize ----
     private fun inGrip(e: MotionEvent): Boolean {
         val pad = dp(8f)
-        return e.x >= grip.left - pad && e.x <= grip.right + pad &&
-            e.y >= grip.top - pad && e.y <= grip.bottom + pad
+        return e.x >= grip.left - pad && e.x <= grip.right + pad && e.y >= grip.top - pad && e.y <= grip.bottom + pad
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        scaleDetector.onTouchEvent(ev)
-        return super.dispatchTouchEvent(ev)
-    }
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean { scaleDetector.onTouchEvent(ev); return super.dispatchTouchEvent(ev) }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         if (scaleDetector.isInProgress || ev.pointerCount > 1) return true
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && inGrip(ev)) {
-            resizing = true
-            startRawX = ev.rawX
-            startRawY = ev.rawY
-            startScale = panelScale
-            startSum = (scaledWidth() + scaledHeight()).toFloat().coerceAtLeast(1f)
-            dragging = true
-            return true
+            resizing = true; startRawX = ev.rawX; startRawY = ev.rawY
+            startScale = panelScale; startSum = (scaledWidth() + scaledHeight()).toFloat().coerceAtLeast(1f)
+            dragging = true; return true
         }
         return false
     }
@@ -280,11 +206,7 @@ class FloatingPanel(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (resizing) {
-                    resizing = false
-                    dragging = false
-                    onScaleChanged(panelScale, true)
-                }
+                if (resizing) { resizing = false; dragging = false; onScaleChanged(panelScale, true) }
             }
         }
         return true

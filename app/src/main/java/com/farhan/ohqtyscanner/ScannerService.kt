@@ -82,8 +82,8 @@ class ScannerService : Service() {
     private var pages = 0
     private var lastPage = ""
     private val maxPages = 120
-    private val neon = Color.rgb(57, 255, 136)
-    private val dark = Color.rgb(7, 18, 12)
+    private val neon = Color.rgb(0, 232, 122)
+    private val dark = Color.rgb(5, 12, 8)
 
     override fun onCreate() {
         super.onCreate()
@@ -1283,13 +1283,13 @@ class ScannerService : Service() {
         1 -> Color.rgb(4, 13, 25)
         2 -> Color.rgb(15, 15, 18)
         3 -> Color.rgb(22, 4, 6)
-        else -> Color.rgb(5, 16, 10)
+        else -> Color.rgb(5, 12, 8)
     }
     private fun menuButtonBackground(): Int = when (menuStyle) {
         1 -> Color.rgb(5, 23, 42)
         2 -> Color.rgb(25, 25, 29)
         3 -> Color.rgb(38, 6, 10)
-        else -> Color.rgb(3, 20, 12)
+        else -> Color.rgb(10, 22, 14)
     }
     private fun currentAccent(): Int = when (menuStyle) {
         1 -> Color.rgb(65, 190, 255)
