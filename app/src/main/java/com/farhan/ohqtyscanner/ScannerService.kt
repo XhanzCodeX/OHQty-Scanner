@@ -1031,18 +1031,20 @@ class ScannerService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER
             softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE }
-        try { wm.addView(root, calcParams) } catch (_: Exception) { return }
-
         // ── Grip resize (pojok kanan bawah) Kalkulator ──────────────
         val gripCalc = FrameLayout(this@ScannerService).apply {
             background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
-            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.BOTTOM or Gravity.END)
         }
         gripCalc.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
             FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-        val calcFrame = FrameLayout(this@ScannerService)
-        calcFrame.addView(root)
-        calcFrame.addView(gripCalc)
+        val calcGripParams = WindowManager.LayoutParams(
+            dp(36), dp(36), calcParams.type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+
+        try { wm.addView(root, calcParams) } catch (_: Exception) { return }
 
         var calStartW = calcParams.width; var calStartRX = 0f
         gripCalc.setOnTouchListener { _, e ->
@@ -1051,11 +1053,22 @@ class ScannerService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - calStartRX).toInt()
                     calcParams.width = (calStartW + dx).coerceIn(dp(200), (dm.widthPixels * 0.95f).toInt())
-                    try { wm.updateViewLayout(calcFrame, calcParams) } catch (_: Exception) {}
+                    try { wm.updateViewLayout(root, calcParams) } catch (_: Exception) {}
+                    // update posisi grip
+                    root.doOnNextLayout {
+                        calcGripParams.x = calcParams.x + root.width - dp(36)
+                        calcGripParams.y = calcParams.y + root.height - dp(36)
+                        try { wm.updateViewLayout(gripCalc, calcGripParams) } catch (_: Exception) {}
+                    }
                     true
                 }
                 else -> false
             }
+        }
+        root.doOnNextLayout {
+            calcGripParams.x = calcParams.x + root.width - dp(36)
+            calcGripParams.y = calcParams.y + root.height - dp(36)
+            try { wm.addView(gripCalc, calcGripParams) } catch (_: Exception) {}
         }
 
         // Pop-in animation
@@ -1912,18 +1925,20 @@ class ScannerService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
 
-        try { wm.addView(root, params) } catch (_: Exception) { return }
-
         // ── Grip resize (pojok kanan bawah) Scan Soal ───────────────
         val gripQuiz = FrameLayout(this@ScannerService).apply {
             background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
-            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.BOTTOM or Gravity.END)
         }
         gripQuiz.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
             FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-        val quizFrame = FrameLayout(this@ScannerService)
-        quizFrame.addView(root)
-        quizFrame.addView(gripQuiz)
+        val quizGripParams = WindowManager.LayoutParams(
+            dp(36), dp(36), params.type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+
+        try { wm.addView(root, params) } catch (_: Exception) { return }
 
         var qStartW = params.width; var qStartRX = 0f
         gripQuiz.setOnTouchListener { _, e ->
@@ -1932,11 +1947,21 @@ class ScannerService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - qStartRX).toInt()
                     params.width = (qStartW + dx).coerceIn(dp(260), (dm.widthPixels * 0.95f).toInt())
-                    try { wm.updateViewLayout(quizFrame, params) } catch (_: Exception) {}
+                    try { wm.updateViewLayout(root, params) } catch (_: Exception) {}
+                    root.doOnNextLayout {
+                        quizGripParams.x = params.x + root.width - dp(36)
+                        quizGripParams.y = params.y + root.height - dp(36)
+                        try { wm.updateViewLayout(gripQuiz, quizGripParams) } catch (_: Exception) {}
+                    }
                     true
                 }
                 else -> false
             }
+        }
+        root.doOnNextLayout {
+            quizGripParams.x = params.x + root.width - dp(36)
+            quizGripParams.y = params.y + root.height - dp(36)
+            try { wm.addView(gripQuiz, quizGripParams) } catch (_: Exception) {}
         }
         scanningOverlay = root
 
@@ -3057,17 +3082,21 @@ class ScannerService : Service() {
         // Animasi masuk
         root.alpha = 0f; root.scaleX = 0.92f; root.scaleY = 0.92f
         try { wm.addView(root, chatParams) } catch (e: Exception) {
+            update("Gagal buka Chat AI: ${e.message}"); return
+        }
 
         // ── Grip resize (pojok kanan bawah) Chat AI ─────────────────
         val gripChat = FrameLayout(this@ScannerService).apply {
             background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
-            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.BOTTOM or Gravity.END)
         }
         gripChat.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
             FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-        val chatFrame = FrameLayout(this@ScannerService)
-        chatFrame.addView(root)
-        chatFrame.addView(gripChat)
+        val chatGripParams = WindowManager.LayoutParams(
+            dp(36), dp(36), chatParams.type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
 
         var cStartW = chatParams.width; var cStartRX = 0f
         gripChat.setOnTouchListener { _, e ->
@@ -3076,13 +3105,21 @@ class ScannerService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - cStartRX).toInt()
                     chatParams.width = (cStartW + dx).coerceIn(dp(260), (dm.widthPixels * 0.98f).toInt())
-                    try { wm.updateViewLayout(chatFrame, chatParams) } catch (_: Exception) {}
+                    try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
+                    root.doOnNextLayout {
+                        chatGripParams.x = chatParams.x + root.width - dp(36)
+                        chatGripParams.y = chatParams.y + root.height - dp(36)
+                        try { wm.updateViewLayout(gripChat, chatGripParams) } catch (_: Exception) {}
+                    }
                     true
                 }
                 else -> false
             }
         }
-            update("Gagal buka Chat AI: ${e.message}"); return
+        root.doOnNextLayout {
+            chatGripParams.x = chatParams.x + root.width - dp(36)
+            chatGripParams.y = chatParams.y + root.height - dp(36)
+            try { wm.addView(gripChat, chatGripParams) } catch (_: Exception) {}
         }
         root.animate().alpha(1f).scaleX(1f).scaleY(1f)
             .setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
