@@ -897,6 +897,13 @@ class ScannerService : Service() {
         }
         closeBtn.addView(IconView(this, IconView.Icon.CLOSE, Ui.alpha(pal.text, 180), 2.4f),
             FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+        val backBtnCalc = FrameLayout(this).apply {
+            background = Ui.rect(Ui.alpha(pal.text, 12), dp(10).toFloat())
+            isClickable = true; isFocusable = true; pressable(0.88f)
+        }
+        backBtnCalc.addView(IconView(this, IconView.Icon.BACK, Ui.alpha(pal.text, 190), 2.5f),
+            FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+        header.addView(backBtnCalc, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginEnd = dp(8) })
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(32), dp(32)))
         root.addView(header)
 
@@ -1026,6 +1033,31 @@ class ScannerService : Service() {
             softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE }
         try { wm.addView(root, calcParams) } catch (_: Exception) { return }
 
+        // ── Grip resize (pojok kanan bawah) Kalkulator ──────────────
+        val gripCalc = FrameLayout(this@ScannerService).apply {
+            background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
+            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.BOTTOM or Gravity.END)
+        }
+        gripCalc.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
+            FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+        val calcFrame = FrameLayout(this@ScannerService)
+        calcFrame.addView(root)
+        calcFrame.addView(gripCalc)
+
+        var calStartW = calcParams.width; var calStartRX = 0f
+        gripCalc.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { calStartW = calcParams.width; calStartRX = e.rawX; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - calStartRX).toInt()
+                    calcParams.width = (calStartW + dx).coerceIn(dp(200), (dm.widthPixels * 0.95f).toInt())
+                    try { wm.updateViewLayout(calcFrame, calcParams) } catch (_: Exception) {}
+                    true
+                }
+                else -> false
+            }
+        }
+
         // Pop-in animation
         root.alpha = 0f; root.scaleX = 0.82f; root.scaleY = 0.82f
         root.animate().alpha(1f).scaleX(1f).scaleY(1f)
@@ -1048,6 +1080,11 @@ class ScannerService : Service() {
                 return false
             }
         })
+        backBtnCalc.setOnClickListener {
+            root.animate().alpha(0f).scaleX(0.82f).scaleY(0.82f).setDuration(180)
+                .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
+                .withEndAction { try { wm.removeView(root) } catch (_: Exception) {}; showMenu() }.start()
+        }
         closeBtn.setOnClickListener {
             root.animate().alpha(0f).scaleX(0.82f).scaleY(0.82f).setDuration(180)
                 .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
@@ -1876,6 +1913,31 @@ class ScannerService : Service() {
         ).apply { gravity = Gravity.CENTER }
 
         try { wm.addView(root, params) } catch (_: Exception) { return }
+
+        // ── Grip resize (pojok kanan bawah) Scan Soal ───────────────
+        val gripQuiz = FrameLayout(this@ScannerService).apply {
+            background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
+            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.BOTTOM or Gravity.END)
+        }
+        gripQuiz.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
+            FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+        val quizFrame = FrameLayout(this@ScannerService)
+        quizFrame.addView(root)
+        quizFrame.addView(gripQuiz)
+
+        var qStartW = params.width; var qStartRX = 0f
+        gripQuiz.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { qStartW = params.width; qStartRX = e.rawX; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - qStartRX).toInt()
+                    params.width = (qStartW + dx).coerceIn(dp(260), (dm.widthPixels * 0.95f).toInt())
+                    try { wm.updateViewLayout(quizFrame, params) } catch (_: Exception) {}
+                    true
+                }
+                else -> false
+            }
+        }
         scanningOverlay = root
 
         // Efek pop up bounce masuk
@@ -2995,6 +3057,31 @@ class ScannerService : Service() {
         // Animasi masuk
         root.alpha = 0f; root.scaleX = 0.92f; root.scaleY = 0.92f
         try { wm.addView(root, chatParams) } catch (e: Exception) {
+
+        // ── Grip resize (pojok kanan bawah) Chat AI ─────────────────
+        val gripChat = FrameLayout(this@ScannerService).apply {
+            background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
+            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.BOTTOM or Gravity.END)
+        }
+        gripChat.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
+            FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+        val chatFrame = FrameLayout(this@ScannerService)
+        chatFrame.addView(root)
+        chatFrame.addView(gripChat)
+
+        var cStartW = chatParams.width; var cStartRX = 0f
+        gripChat.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { cStartW = chatParams.width; cStartRX = e.rawX; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - cStartRX).toInt()
+                    chatParams.width = (cStartW + dx).coerceIn(dp(260), (dm.widthPixels * 0.98f).toInt())
+                    try { wm.updateViewLayout(chatFrame, chatParams) } catch (_: Exception) {}
+                    true
+                }
+                else -> false
+            }
+        }
             update("Gagal buka Chat AI: ${e.message}"); return
         }
         root.animate().alpha(1f).scaleX(1f).scaleY(1f)
@@ -3067,6 +3154,18 @@ class ScannerService : Service() {
         }
         closeBtn.addView(IconView(this, IconView.Icon.CLOSE, Ui.alpha(pal.text, 190), 2.5f),
             FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+        val backBtnQuiz = FrameLayout(this).apply {
+            background = Ui.rect(Ui.alpha(pal.text, 12), dp(10).toFloat())
+            isClickable = true; isFocusable = true; pressable(0.88f)
+        }
+        backBtnQuiz.addView(IconView(this, IconView.Icon.BACK, Ui.alpha(pal.text, 190), 2.5f),
+            FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+        header.addView(backBtnQuiz, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginEnd = dp(8) })
+        backBtnQuiz.setOnClickListener {
+            root.animate().alpha(0f).scaleX(0.82f).scaleY(0.82f).setDuration(180)
+                .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
+                .withEndAction { try { wm.removeView(root) } catch (_: Exception) {}; showMenu() }.start()
+        }
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
         root.addView(header)
 
