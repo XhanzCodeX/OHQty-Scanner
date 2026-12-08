@@ -185,7 +185,9 @@ class ScannerService : Service() {
                     }
                     cmd.contains("berhenti") || cmd.contains("stop") -> handler.post { busy.set(false) }
                     cmd.contains("reset") -> handler.post {
-                        records.clear()
+                        if (busy.get()) { update("SCAN MASIH BERJALAN • reset ditolak"); return@post }
+                        records.clear(); recordCounter = 0; pageFingerprints.clear()
+                        pages = 0; lastPage = ""
                         update("RESET • data dikosongkan")
                         speakResult("Data direset")
                     }
@@ -1031,45 +1033,10 @@ class ScannerService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER
             softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE }
-        // ── Grip resize (pojok kanan bawah) Kalkulator ──────────────
-        val gripCalc = FrameLayout(this@ScannerService).apply {
-            background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
-        }
-        gripCalc.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
-            FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-        val calcGripParams = WindowManager.LayoutParams(
-            dp(36), dp(36), calcParams.type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START }
 
         try { wm.addView(root, calcParams) } catch (_: Exception) { return }
 
-        var calStartW = calcParams.width; var calStartRX = 0f
-        gripCalc.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { calStartW = calcParams.width; calStartRX = e.rawX; true }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - calStartRX).toInt()
-                    calcParams.width = (calStartW + dx).coerceIn(dp(200), (dm.widthPixels * 0.95f).toInt())
-                    try { wm.updateViewLayout(root, calcParams) } catch (_: Exception) {}
-                    // update posisi grip
-                    root.doOnNextLayout {
-                        calcGripParams.x = calcParams.x + root.width - dp(36)
-                        calcGripParams.y = calcParams.y + root.height - dp(36)
-                        try { wm.updateViewLayout(gripCalc, calcGripParams) } catch (_: Exception) {}
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-        root.doOnNextLayout {
-            calcGripParams.x = calcParams.x + root.width - dp(36)
-            calcGripParams.y = calcParams.y + root.height - dp(36)
-            try { wm.addView(gripCalc, calcGripParams) } catch (_: Exception) {}
-        }
+        attachResizeGrip(root, calcParams, accent, dp(200), (dm.widthPixels * 0.95f).toInt())
 
         // Pop-in animation
         root.alpha = 0f; root.scaleX = 0.82f; root.scaleY = 0.82f
@@ -1103,6 +1070,76 @@ class ScannerService : Service() {
                 .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
                 .withEndAction { try { wm.removeView(root) } catch (_: Exception) {} }.start()
         }
+    }
+
+
+    /**
+     * Grip resize (pojok kanan bawah) untuk panel overlay.
+     * - Jendela grip dibuat terpisah, posisinya DISINKRONKAN ke posisi layar panel
+     *   (getLocationOnScreen), jadi ikut saat panel digeser/animasi.
+     * - Otomatis DIHAPUS ketika panel lepas dari window (tidak ada kotak titik yang tertinggal).
+     */
+    private fun attachResizeGrip(root: View, rootParams: WindowManager.LayoutParams, accent: Int, minW: Int, maxW: Int) {
+        val size = dp(36)
+        val grip = FrameLayout(this).apply {
+            background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
+        }
+        grip.addView(IconView(this, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
+            FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+        val gp = WindowManager.LayoutParams(
+            size, size, rootParams.type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+
+        var added = false
+        val loc = IntArray(2)
+        val sync = android.view.ViewTreeObserver.OnPreDrawListener {
+            if (root.width > 0 && root.isAttachedToWindow) {
+                root.getLocationOnScreen(loc)
+                val nx = loc[0] + (root.width * root.scaleX).toInt() - size
+                val ny = loc[1] + (root.height * root.scaleY).toInt() - size
+                if (!added) {
+                    gp.x = nx; gp.y = ny
+                    try { wm.addView(grip, gp); added = true } catch (_: Exception) {}
+                } else if (nx != gp.x || ny != gp.y) {
+                    gp.x = nx; gp.y = ny
+                    try { wm.updateViewLayout(grip, gp) } catch (_: Exception) {}
+                }
+            }
+            true
+        }
+
+        var startW = 0; var startRX = 0f
+        grip.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { startW = rootParams.width; startRX = e.rawX; true }
+                MotionEvent.ACTION_MOVE -> {
+                    // Panel berpusat (Gravity.CENTER) → lebar bertambah 2x pergeseran jari.
+                    val dx = ((e.rawX - startRX) * 2).toInt()
+                    rootParams.width = (startW + dx).coerceIn(minW, maxW.coerceAtLeast(minW))
+                    try { wm.updateViewLayout(root, rootParams) } catch (_: Exception) {}
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                v.viewTreeObserver.addOnPreDrawListener(sync); v.invalidate()
+            }
+            override fun onViewDetachedFromWindow(v: View) {
+                val vto = v.viewTreeObserver
+                if (vto.isAlive) vto.removeOnPreDrawListener(sync)
+                if (added) { try { wm.removeView(grip) } catch (_: Exception) {}; added = false }
+                v.removeOnAttachStateChangeListener(this)
+            }
+        }
+        root.addOnAttachStateChangeListener(listener)
+        if (root.isAttachedToWindow) listener.onViewAttachedToWindow(root)
     }
 
     private fun evaluateExpression(expression: String): Double? {
@@ -1925,45 +1962,10 @@ class ScannerService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
 
-        // ── Grip resize (pojok kanan bawah) Scan Soal ───────────────
-        val gripQuiz = FrameLayout(this@ScannerService).apply {
-            background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
-        }
-        gripQuiz.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
-            FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-        val quizGripParams = WindowManager.LayoutParams(
-            dp(36), dp(36), params.type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START }
 
         try { wm.addView(root, params) } catch (_: Exception) { return }
 
-        val dm = resources.displayMetrics
-        var qStartW = params.width; var qStartRX = 0f
-        gripQuiz.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { qStartW = params.width; qStartRX = e.rawX; true }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - qStartRX).toInt()
-                    params.width = (qStartW + dx).coerceIn(dp(260), (dm.widthPixels * 0.95f).toInt())
-                    try { wm.updateViewLayout(root, params) } catch (_: Exception) {}
-                    root.doOnNextLayout {
-                        quizGripParams.x = params.x + root.width - dp(36)
-                        quizGripParams.y = params.y + root.height - dp(36)
-                        try { wm.updateViewLayout(gripQuiz, quizGripParams) } catch (_: Exception) {}
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-        root.doOnNextLayout {
-            quizGripParams.x = params.x + root.width - dp(36)
-            quizGripParams.y = params.y + root.height - dp(36)
-            try { wm.addView(gripQuiz, quizGripParams) } catch (_: Exception) {}
-        }
+        attachResizeGrip(root, params, accent, dp(260), (resources.displayMetrics.widthPixels * 0.95f).toInt())
         scanningOverlay = root
 
         // Efek pop up bounce masuk
@@ -3086,42 +3088,7 @@ class ScannerService : Service() {
             update("Gagal buka Chat AI: ${e.message}"); return
         }
 
-        // ── Grip resize (pojok kanan bawah) Chat AI ─────────────────
-        val gripChat = FrameLayout(this@ScannerService).apply {
-            background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
-        }
-        gripChat.addView(IconView(this@ScannerService, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
-            FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-        val chatGripParams = WindowManager.LayoutParams(
-            dp(36), dp(36), chatParams.type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START }
-
-        var cStartW = chatParams.width; var cStartRX = 0f
-        gripChat.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { cStartW = chatParams.width; cStartRX = e.rawX; true }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - cStartRX).toInt()
-                    chatParams.width = (cStartW + dx).coerceIn(dp(260), (dm.widthPixels * 0.98f).toInt())
-                    try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
-                    root.doOnNextLayout {
-                        chatGripParams.x = chatParams.x + root.width - dp(36)
-                        chatGripParams.y = chatParams.y + root.height - dp(36)
-                        try { wm.updateViewLayout(gripChat, chatGripParams) } catch (_: Exception) {}
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-        root.doOnNextLayout {
-            chatGripParams.x = chatParams.x + root.width - dp(36)
-            chatGripParams.y = chatParams.y + root.height - dp(36)
-            try { wm.addView(gripChat, chatGripParams) } catch (_: Exception) {}
-        }
+        attachResizeGrip(root, chatParams, accent, dp(260), (dm.widthPixels * 0.98f).toInt())
         root.animate().alpha(1f).scaleX(1f).scaleY(1f)
             .setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
     }
@@ -3646,6 +3613,17 @@ Instruksi:
         titleCol.addView(subtitleTv)
         header.addView(titleCol)
 
+        // Tombol BACK — kembali ke menu utama (posisi kiri judul, sebelum closeBtn)
+        val backBtnHistory = FrameLayout(this).apply {
+            background = Ui.rect(Ui.alpha(accent, 22), dp(10).toFloat())
+            isClickable = true; isFocusable = true; pressable(0.88f)
+        }
+        val backIconHistory = IconView(this, IconView.Icon.CHEVRON, Ui.alpha(accent, 220), 2.4f).apply {
+            rotation = 180f // flip ← (back)
+        }
+        backBtnHistory.addView(backIconHistory, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+        header.addView(backBtnHistory, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginEnd = dp(6) })
+
         val closeBtn = FrameLayout(this).apply {
             background = Ui.rect(Ui.alpha(pal.text, 14), dp(10).toFloat())
             isClickable = true; isFocusable = true; pressable(0.88f)
@@ -3959,11 +3937,26 @@ Instruksi:
             true
         }
 
-        closeBtn.setOnClickListener {
-            it.haptic()
+        // Helper dismiss dengan animasi
+        fun dismissHistory(andThen: (() -> Unit)? = null) {
             root.animate().alpha(0f).scaleX(0.88f).scaleY(0.88f).setDuration(180)
                 .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
-                .withEndAction { try { wm.removeView(root) } catch (_: Exception) {} }.start()
+                .withEndAction {
+                    try { wm.removeView(root) } catch (_: Exception) {}
+                    andThen?.invoke()
+                }.start()
+        }
+
+        // Tombol BACK → tutup riwayat, buka menu utama kembali
+        backBtnHistory.setOnClickListener {
+            it.haptic()
+            dismissHistory { showMenu() }
+        }
+
+        // Tombol X → tutup saja (tanpa buka menu)
+        closeBtn.setOnClickListener {
+            it.haptic()
+            dismissHistory()
         }
 
         root.alpha = 0f; root.scaleX = 0.84f; root.scaleY = 0.84f
@@ -3987,6 +3980,10 @@ Instruksi:
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        voiceEnabled = false
+        try { scanningOverlay?.let { wm.removeView(it) } } catch (_: Exception) {}
+        scanningOverlay = null
         tts?.stop(); tts?.shutdown()
         soundPool?.release()
         speechRecognizer?.destroy()
