@@ -901,7 +901,7 @@ class ScannerService : Service() {
             background = Ui.rect(Ui.alpha(pal.text, 12), dp(10).toFloat())
             isClickable = true; isFocusable = true; pressable(0.88f)
         }
-        backBtnCalc.addView(IconView(this, IconView.Icon.BACK, Ui.alpha(pal.text, 190), 2.5f),
+        backBtnCalc.addView(IconView(this, IconView.Icon.CHEVRON, Ui.alpha(pal.text, 190), 2.5f),
             FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
         header.addView(backBtnCalc, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginEnd = dp(8) })
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(32), dp(32)))
@@ -1940,6 +1940,7 @@ class ScannerService : Service() {
 
         try { wm.addView(root, params) } catch (_: Exception) { return }
 
+        val dm = resources.displayMetrics
         var qStartW = params.width; var qStartRX = 0f
         gripQuiz.setOnTouchListener { _, e ->
             when (e.actionMasked) {
@@ -3195,7 +3196,7 @@ class ScannerService : Service() {
             background = Ui.rect(Ui.alpha(pal.text, 12), dp(10).toFloat())
             isClickable = true; isFocusable = true; pressable(0.88f)
         }
-        backBtnQuiz.addView(IconView(this, IconView.Icon.BACK, Ui.alpha(pal.text, 190), 2.5f),
+        backBtnQuiz.addView(IconView(this, IconView.Icon.CHEVRON, Ui.alpha(pal.text, 190), 2.5f),
             FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
         header.addView(backBtnQuiz, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginEnd = dp(8) })
         backBtnQuiz.setOnClickListener {
