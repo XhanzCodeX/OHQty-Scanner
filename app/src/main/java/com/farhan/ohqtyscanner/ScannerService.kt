@@ -178,63 +178,118 @@ class ScannerService : Service() {
     private fun hapticSuccess() { hapticPattern(longArrayOf(0, 50, 50, 100)); playBeep(true) }
     private fun hapticFail() { hapticPattern(longArrayOf(0, 200)); playBeep(false) }
 
+    // ── Voice command: sekali ucap langsung jalan ─────────────────────
+    private var lastVoiceCmdAt = 0L
+    private val voiceRestart = Runnable { startVoiceCommand() }
+
+    private fun scheduleVoice(delayMs: Long) {
+        handler.removeCallbacks(voiceRestart)
+        handler.postDelayed(voiceRestart, delayMs)
+    }
+
+    private fun stopVoiceCommand() {
+        handler.removeCallbacks(voiceRestart)
+        try { speechRecognizer?.destroy() } catch (_: Exception) {}
+        speechRecognizer = null
+    }
+
+    /** Cek semua kandidat hasil pengenalan. true = ada perintah yang dijalankan. */
+    private fun handleVoiceCandidates(list: List<String>?): Boolean {
+        val all = list?.map { it.lowercase() }.orEmpty()
+        if (all.isEmpty()) return false
+        fun has(vararg w: String) = all.any { t -> w.any { t.contains(it) } }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastVoiceCmdAt < 1500) return false   // cegah perintah ganda dari partial + final
+        // "berhenti/stop" dicek duluan: "stop scan" tidak boleh memulai scan.
+        val matched = when {
+            has("berhenti", "stop") -> {
+                handler.post { if (busy.get()) { stopScanRequested = true; update("MENGHENTIKAN SCAN…") } }
+                true
+            }
+            has("reset") -> {
+                handler.post {
+                    if (busy.get()) { update("SCAN MASIH BERJALAN • reset ditolak"); return@post }
+                    records.clear(); recordCounter = 0; pageFingerprints.clear()
+                    pages = 0; lastPage = ""
+                    update("RESET • data dikosongkan")
+                    speakResult("Data direset")
+                }
+                true
+            }
+            has("mulai", "scan") -> {
+                handler.post { speakResult("Scan dimulai"); autoScan() }
+                true
+            }
+            else -> false
+        }
+        if (matched) lastVoiceCmdAt = now
+        return matched
+    }
+
     private fun startVoiceCommand() {
         if (!voiceEnabled) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
-        speechRecognizer?.destroy()
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onResults(results: android.os.Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                voiceErrors = 0
-                val cmd = matches?.firstOrNull()?.lowercase()
-                if (cmd == null) { handler.postDelayed({ startVoiceCommand() }, 1000); return }
-                when {
-                    cmd.contains("mulai") || cmd.contains("scan") -> handler.post {
-                        speakResult("Scan dimulai")
-                        autoScan()
-                    }
-                    // Minta loop scan berhenti. Jangan reset `busy` di sini: loop masih jalan
-                    // dan scan kedua bisa ikut mulai bersamaan.
-                    cmd.contains("berhenti") || cmd.contains("stop") -> handler.post {
-                        if (busy.get()) { stopScanRequested = true; update("MENGHENTIKAN SCAN…") }
-                    }
-                    cmd.contains("reset") -> handler.post {
-                        if (busy.get()) { update("SCAN MASIH BERJALAN • reset ditolak"); return@post }
-                        records.clear(); recordCounter = 0; pageFingerprints.clear()
-                        pages = 0; lastPage = ""
-                        update("RESET • data dikosongkan")
-                        speakResult("Data direset")
+        if (speechRecognizer == null) {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                // Partial result: perintah langsung jalan begitu kata kunci terdengar,
+                // tanpa menunggu kamu selesai bicara + jeda hening.
+                override fun onPartialResults(b: android.os.Bundle?) {
+                    val l = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    if (handleVoiceCandidates(l)) {
+                        voiceErrors = 0
+                        try { speechRecognizer?.cancel() } catch (_: Exception) {}
+                        scheduleVoice(250)
                     }
                 }
-                handler.postDelayed({ startVoiceCommand() }, 1000)
-            }
-            override fun onError(error: Int) {
-                // 9 = izin mikrofon tidak ada → berhenti, jangan loop terus.
-                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                    voiceEnabled = false
-                    update("VOICE COMMAND mati • izinkan mikrofon di aplikasi lalu aktifkan lagi")
-                    return
+                override fun onResults(results: android.os.Bundle?) {
+                    voiceErrors = 0
+                    handleVoiceCandidates(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION))
+                    scheduleVoice(100)
                 }
-                voiceErrors++
-                val wait = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 3000L
-                           else (1500L * voiceErrors).coerceAtMost(10000L)
-                handler.postDelayed({ startVoiceCommand() }, wait)
-            }
-            override fun onReadyForSpeech(p: android.os.Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(v: Float) {}
-            override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onPartialResults(b: android.os.Bundle?) {}
-            override fun onEvent(t: Int, b: android.os.Bundle?) {}
-        })
+                override fun onError(error: Int) {
+                    when (error) {
+                        // Izin mikrofon tidak ada → berhenti total, jangan loop.
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                            voiceEnabled = false
+                            update("VOICE COMMAND mati • izinkan mikrofon di aplikasi lalu aktifkan lagi")
+                        }
+                        // Hening / tidak ada yang cocok itu normal: dengarkan lagi SEKARANG.
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleVoice(100)
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                            try { speechRecognizer?.cancel() } catch (_: Exception) {}
+                            scheduleVoice(800)
+                        }
+                        // Error sungguhan: buat ulang pengenal, jeda bertambah pelan-pelan.
+                        else -> {
+                            voiceErrors++
+                            try { speechRecognizer?.destroy() } catch (_: Exception) {}
+                            speechRecognizer = null
+                            scheduleVoice((1000L * voiceErrors).coerceAtMost(8000L))
+                        }
+                    }
+                }
+                override fun onReadyForSpeech(p: android.os.Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(v: Float) {}
+                override fun onBufferReceived(b: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(t: Int, b: android.os.Bundle?) {}
+            })
+        }
         val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
         }
-        try { speechRecognizer?.startListening(intent) } catch (_: Exception) {}
+        try { speechRecognizer?.startListening(intent) } catch (_: Exception) {
+            stopVoiceCommand(); scheduleVoice(2000)
+        }
     }
 
     override fun onBind(intent: Intent?) = null
@@ -1985,7 +2040,7 @@ class ScannerService : Service() {
             voiceEnabled = newVoiceEnabled
             screenReaderEnabled = newScreenReaderEnabled
             if (voiceEnabled) handler.postDelayed({ startVoiceCommand() }, 500)
-            else speechRecognizer?.destroy()
+            else stopVoiceCommand()
             bubble?.alpha = bubbleOpacity / 100f
             dismiss(); rebuildMenu()
         }
