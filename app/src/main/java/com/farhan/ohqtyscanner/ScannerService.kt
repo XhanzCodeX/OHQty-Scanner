@@ -327,6 +327,112 @@ class ScannerService : Service() {
         }
     }
 
+    // ═══ Pilih area scan ═══════════════════════════════════════════════
+    private var regionOverlay: View? = null
+
+    private fun startRegionSelect(onRegion: (android.graphics.Rect) -> Unit, onAll: () -> Unit, onCancel: () -> Unit) {
+        endRegionSelect()
+        val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                   else WindowManager.LayoutParams.TYPE_PHONE
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28)
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        val root = android.widget.FrameLayout(this)
+        root.addView(RegionSelectView(this, neon, "Seret untuk pilih bagian yang mau di-scan") { rect ->
+            endRegionSelect()
+            // Beri waktu overlay hilang dulu supaya tidak ikut tertangkap.
+            handler.postDelayed({ onRegion(rect) }, 250)
+        }, android.widget.FrameLayout.LayoutParams(-1, -1))
+
+        fun pill(label: String, action: () -> Unit) = TextView(this).apply {
+            text = label; textSize = 12f; setTextColor(Color.WHITE)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            setPadding(dp(18), dp(11), dp(18), dp(11))
+            background = Ui.rect(Color.argb(210, 5, 12, 8), dp(20).toFloat(), neon, dp(1))
+            setOnClickListener { action() }
+        }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        bar.addView(pill("✕ BATAL") { endRegionSelect(); onCancel() })
+        bar.addView(pill("SCAN SEMUA") {
+            endRegionSelect(); handler.postDelayed({ onAll() }, 250)
+        }, LinearLayout.LayoutParams(-2, -2).also { it.marginStart = dp(12) })
+        root.addView(bar, android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            .also { it.bottomMargin = dp(96) })
+
+        try { wm.addView(root, lp); regionOverlay = root } catch (_: Exception) { onCancel() }
+    }
+
+    private fun endRegionSelect() {
+        regionOverlay?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        regionOverlay = null
+    }
+
+    /** Ambil frame segar dari ImageReader sebagai Bitmap (null jika gagal). */
+    private suspend fun grabFreshBitmap(): Bitmap? {
+        return try {
+            var stale = reader?.acquireLatestImage()
+            while (stale != null) { stale.close(); stale = try { reader?.acquireLatestImage() } catch (_: Exception) { null } }
+            var frame: android.media.Image? = null
+            repeat(15) {
+                if (frame == null) {
+                    frame = try { reader?.acquireLatestImage() } catch (_: Exception) { null }
+                    if (frame == null) delay(200)
+                }
+            }
+            val image = frame
+            if (image != null) {
+                try {
+                    val plane = image.planes[0]
+                    val pixelStride = plane.pixelStride
+                    val rowPadding = plane.rowStride - pixelStride * image.width
+                    val padded = Bitmap.createBitmap(image.width + rowPadding / pixelStride, image.height, Bitmap.Config.ARGB_8888)
+                    plane.buffer.rewind()
+                    padded.copyPixelsFromBuffer(plane.buffer)
+                    Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
+                } finally { image.close() }
+            } else lastScreenshot?.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Exception) {
+            lastScreenshot?.copy(Bitmap.Config.ARGB_8888, false)
+        }
+    }
+
+    /** Baca teks hanya di dalam [region] (koordinat layar): OCR area terpotong, fallback Accessibility. */
+    private suspend fun scanRegionText(region: android.graphics.Rect): String {
+        var text = ""
+        val bmp = grabFreshBitmap()
+        if (bmp != null) {
+            try {
+                lastScreenshot?.recycle()
+                lastScreenshot = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                val dm = resources.displayMetrics
+                val sxk = bmp.width.toFloat() / dm.widthPixels
+                val syk = bmp.height.toFloat() / dm.heightPixels
+                val r = android.graphics.Rect(
+                    (region.left * sxk).toInt(), (region.top * syk).toInt(),
+                    (region.right * sxk).toInt(), (region.bottom * syk).toInt()
+                )
+                if (r.intersect(0, 0, bmp.width, bmp.height) && r.width() > 8 && r.height() > 8) {
+                    val crop = Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height())
+                    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                    try { text = recognizer.process(InputImage.fromBitmap(crop, 0)).await().text }
+                    catch (_: Exception) {}
+                    finally { recognizer.close(); crop.recycle() }
+                }
+            } finally { bmp.recycle() }
+        }
+        if (text.isBlank()) text = ScrollAccessibilityService.current?.readTextInBounds(region).orEmpty()
+        return text
+    }
+
     private fun showFloatingControls() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -3538,15 +3644,18 @@ Instruksi:
         }
 
         // ── SCAN LAYAR: baca teks via Accessibility ──────────────────
-        scanBtn.setOnClickListener {
+        // region == null → scan seluruh layar; selain itu hanya area yang dipilih.
+        fun doScan(region: android.graphics.Rect?) {
             // Sembunyikan panel menu sementara agar tidak ikut ke-scan
             val quizPanelRef = panel
             quizPanelRef?.visibility = android.view.View.GONE
-            it.haptic()
             soalInput.setText("⏳ Membaca layar…")
             handler.postDelayed({
                 scope.launch {
                     val teks = withContext(Dispatchers.IO) {
+                      if (region != null) {
+                        scanRegionText(region)
+                      } else {
                         // Coba Accessibility Service dulu
                         val accessibleText = ScrollAccessibilityService.current?.readActiveWindowText().orEmpty()
                         if (accessibleText.isNotBlank()) {
@@ -3609,6 +3718,7 @@ Instruksi:
                                 }
                             } else ""
                         }
+                      }
                     }
                     handler.post {
                         // Tampilkan kembali panel menu setelah scan selesai
@@ -3623,6 +3733,17 @@ Instruksi:
                     }
                 }
             }, 300)
+        }
+
+        scanBtn.setOnClickListener {
+            it.haptic()
+            // Sembunyikan panel, lalu pengguna seret kotak di area yang mau di-scan.
+            panel?.visibility = android.view.View.GONE
+            startRegionSelect(
+                onRegion = { rect -> doScan(rect) },
+                onAll = { doScan(null) },
+                onCancel = { panel?.visibility = android.view.View.VISIBLE }
+            )
         }
 
         // ── JAWAB: kirim soal ke AI ───────────────────────────────────
@@ -4103,6 +4224,7 @@ Instruksi:
         scope.cancel()
         try { bubble?.let { wm.removeView(it) } } catch (_: Exception) {}
         try { panel?.let { wm.removeView(it) } } catch (_: Exception) {}
+        endRegionSelect()
         teardownCapture()
         super.onDestroy()
     }

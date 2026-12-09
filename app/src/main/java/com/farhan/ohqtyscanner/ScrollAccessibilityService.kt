@@ -30,6 +30,42 @@ class ScrollAccessibilityService : AccessibilityService() {
         return parts.joinToString("\n").trim()
     }
 
+    /** Teks hanya dari elemen yang berada di dalam area [region] (koordinat layar). */
+    fun readTextInBounds(region: android.graphics.Rect): String {
+        val targetWindow = windows
+            ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.firstOrNull { w ->
+                val r = try { w.root } catch (_: Exception) { null }
+                val pkg = r?.packageName?.toString()
+                r?.recycle()
+                pkg != null && pkg != packageName
+            }
+        val root = try { targetWindow?.root } catch (_: Exception) { null }
+            ?: rootInActiveWindow ?: return ""
+        val parts = mutableListOf<String>()
+        try { collectTextIn(root, region, parts) } catch (_: Exception) { }
+        finally { try { root.recycle() } catch (_: Exception) {} }
+        return parts.joinToString("\n").trim()
+    }
+
+    private fun collectTextIn(node: AccessibilityNodeInfo, region: android.graphics.Rect, out: MutableList<String>) {
+        val b = android.graphics.Rect()
+        node.getBoundsInScreen(b)
+        if (!android.graphics.Rect.intersects(b, region)) return
+        val t = node.text?.toString()?.takeIf { it.isNotBlank() }
+            ?: node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+        if (t != null) {
+            val i = android.graphics.Rect(b)
+            val area = b.width().toLong() * b.height()
+            val inter = if (i.intersect(region)) i.width().toLong() * i.height() else 0L
+            if (area > 0 && (inter * 2 >= area || region.contains(b.centerX(), b.centerY()))) out.add(t)
+        }
+        for (i in 0 until node.childCount) {
+            val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
+            try { collectTextIn(child, region, out) } finally { child.recycle() }
+        }
+    }
+
     private fun collectText(node: AccessibilityNodeInfo, out: MutableList<String>) {
         node.text?.toString()?.takeIf { it.isNotBlank() }?.let(out::add)
         node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let(out::add)
