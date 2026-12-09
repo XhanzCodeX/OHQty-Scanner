@@ -1879,12 +1879,17 @@ class ScannerService : Service() {
         }
 
         // Progress bar tipis bergerak
+        // Catatan performa: lebar bar digerakkan via scaleX (transform GPU, murah),
+        // BUKAN lewat ubah LayoutParams+requestLayout tiap frame (penyebab lag/nge-lag
+        // yang sebelumnya terjadi di sini — requestLayout dipanggil puluhan kali/detik).
         val progressBar = android.view.View(this).apply {
             background = GradientDrawable().apply {
                 setColor(accent)
                 cornerRadius = dp(4).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(4))
+            layoutParams = FrameLayout.LayoutParams(-1, dp(4))
+            pivotX = 0f
+            scaleX = 0.08f
         }
         val progressWrap = android.widget.FrameLayout(this).apply {
             background = GradientDrawable().apply {
@@ -1923,11 +1928,7 @@ class ScannerService : Service() {
             interpolator = android.view.animation.AccelerateDecelerateInterpolator()
             addUpdateListener { va ->
                 val frac = va.animatedValue as Float
-                progressWrap.post {
-                    val w = (progressWrap.width * frac).toInt()
-                    progressBar.layoutParams = android.widget.FrameLayout.LayoutParams(w.coerceAtLeast(dp(20)), dp(4))
-                    progressBar.requestLayout()
-                }
+                progressBar.scaleX = frac.coerceAtLeast(0.08f)
             }
             start()
         }
@@ -1976,6 +1977,107 @@ class ScannerService : Service() {
                 .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
                 .withEndAction { try { wm.removeView(root) } catch (_: Exception) {} }
                 .start()
+        }
+    }
+
+    private var notDetectedOverlay: View? = null
+
+    /**
+     * Popup "TIDAK TERDETEKSI" — muncul kalau OHQty tidak kebaca sama sekali setelah
+     * SEDANG SCAN selesai. Beda dari update() biasa (yang cuma ubah teks status kecil,
+     * gampang terlewat) — ini pop-up yang jelas kelihatan, auto-tutup sendiri, dan bisa
+     * di-tap untuk tutup lebih cepat. Getar gagal + bunyi dimainkan bareng munculnya.
+     */
+    private fun showNotDetectedPopup(reason: String) {
+        handler.post {
+            try { notDetectedOverlay?.let { wm.removeView(it) } } catch (_: Exception) {}
+            notDetectedOverlay = null
+
+            val accent = Color.rgb(255, 92, 92) // merah peringatan, beda dari accent tema biasa
+            val bgColor = menuBackground()
+            val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                       else WindowManager.LayoutParams.TYPE_PHONE
+
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(26), dp(22), dp(26), dp(22))
+                background = GradientDrawable().apply {
+                    setColor(bgColor)
+                    cornerRadius = dp(18).toFloat()
+                    setStroke(dp(2), accent)
+                }
+                isClickable = true; isFocusable = true
+            }
+
+            val warnIcon = TextView(this).apply {
+                text = "⚠"; textSize = 34f; gravity = Gravity.CENTER
+                setTextColor(accent)
+                setShadowLayer(dp(14).toFloat(), 0f, 0f, accent)
+                layoutParams = LinearLayout.LayoutParams(-2, -2).also {
+                    it.gravity = Gravity.CENTER_HORIZONTAL; it.bottomMargin = dp(10)
+                }
+            }
+            root.addView(warnIcon)
+
+            root.addView(TextView(this).apply {
+                text = "TIDAK TERDETEKSI"; textSize = 15f; gravity = Gravity.CENTER
+                setTextColor(accent)
+                typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.BOLD)
+                setShadowLayer(dp(6).toFloat(), 0f, 0f, accent)
+                letterSpacing = .08f
+                layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = dp(6) }
+            })
+
+            root.addView(TextView(this).apply {
+                text = reason
+                textSize = 11f; gravity = Gravity.CENTER
+                setTextColor(Ui.alpha(currentPal().text, 200))
+                setLineSpacing(dp(2).toFloat(), 1.3f)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = dp(14) }
+            })
+
+            val okBtn = TextView(this).apply {
+                text = "OKE, MENGERTI"; textSize = 11.5f; gravity = Gravity.CENTER
+                letterSpacing = .08f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                setTextColor(Color.WHITE)
+                background = Ui.ripple(Ui.alpha(Color.WHITE, 50),
+                    Ui.grad(intArrayOf(accent, Color.rgb(200, 50, 60)), GradientDrawable.Orientation.LEFT_RIGHT, dp(12).toFloat()),
+                    dp(12).toFloat())
+                isClickable = true; isFocusable = true; pressable(0.93f)
+            }
+            root.addView(okBtn)
+
+            val params = WindowManager.LayoutParams(
+                dp(260), WindowManager.LayoutParams.WRAP_CONTENT, type,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.CENTER }
+
+            fun dismiss() {
+                if (notDetectedOverlay !== root) return
+                notDetectedOverlay = null
+                root.animate().alpha(0f).scaleX(0.82f).scaleY(0.82f).setDuration(160)
+                    .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
+                    .withEndAction { try { wm.removeView(root) } catch (_: Exception) {} }.start()
+            }
+            okBtn.setOnClickListener { it.haptic(); dismiss() }
+            root.setOnClickListener { dismiss() }
+
+            try { wm.addView(root, params) } catch (_: Exception) { return@post }
+            notDetectedOverlay = root
+            hapticFail()
+
+            root.alpha = 0f; root.scaleX = 0.80f; root.scaleY = 0.80f
+            root.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(220).setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
+
+            // Auto-tutup sendiri setelah beberapa detik kalau tidak di-tap
+            handler.postDelayed({ dismiss() }, 4500)
         }
     }
 
@@ -2055,6 +2157,13 @@ class ScannerService : Service() {
                 if (pages >= maxPages) stoppedReason = "Batas pengaman $maxPages langkah tercapai"
                 if (records.isEmpty()) {
                     update("AUTO GAGAL • 0 record terbaca. Pastikan halaman berisi OHQty dan izin aktif.")
+                    showNotDetectedPopup(
+                        "OHQty tidak kebaca di halaman ini.\n" +
+                        "Pastikan:\n" +
+                        "• Izin Accessibility & Screen Capture aktif\n" +
+                        "• Layar menampilkan daftar OHQty\n" +
+                        "• Arahkan ke halaman yang benar, lalu coba OTOMATIS lagi"
+                    )
                 } else {
                     val state = if (reachedEnd || pages >= maxPages) "AUTO SELESAI" else "AUTO BERHENTI"
                     update("$state • $pages langkah • ${records.size} record • TOTAL ${total()} • $stoppedReason")
@@ -3949,6 +4058,8 @@ Instruksi:
         voiceEnabled = false
         try { scanningOverlay?.let { wm.removeView(it) } } catch (_: Exception) {}
         scanningOverlay = null
+        try { notDetectedOverlay?.let { wm.removeView(it) } } catch (_: Exception) {}
+        notDetectedOverlay = null
         tts?.stop(); tts?.shutdown()
         soundPool?.release()
         speechRecognizer?.destroy()
