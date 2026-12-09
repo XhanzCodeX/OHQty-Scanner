@@ -144,6 +144,19 @@ class ScannerService : Service() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = java.util.Locale("id", "ID")
+                tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    // Setelah selesai bicara, tunggu sebentar (gema) baru mic dibuka lagi.
+                    override fun onDone(id: String?) {
+                        ttsSpeakingUntil = android.os.SystemClock.uptimeMillis() + 900
+                        handler.post { scheduleVoice(1000) }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        ttsSpeakingUntil = 0
+                        handler.post { scheduleVoice(500) }
+                    }
+                })
                 ttsReady = true
             }
         }
@@ -155,8 +168,13 @@ class ScannerService : Service() {
             .build()
         soundPool = SoundPool.Builder().setMaxStreams(3).setAudioAttributes(attrs).build()
     }
+    /** Selama waktu ini mic tidak boleh mendengar (suara TTS sendiri bisa terbaca sebagai perintah). */
+    @Volatile private var ttsSpeakingUntil = 0L
+
     private fun speakResult(text: String) {
         if (!screenReaderEnabled) return   // toggle SCREEN READER harus benar-benar mematikan suara
+        ttsSpeakingUntil = android.os.SystemClock.uptimeMillis() + 12000   // pengaman bila callback tak datang
+        try { speechRecognizer?.cancel() } catch (_: Exception) {}
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "scan_result")
     }
     private fun hapticPattern(pattern: LongArray) {
@@ -195,7 +213,12 @@ class ScannerService : Service() {
 
     /** Cek semua kandidat hasil pengenalan. true = ada perintah yang dijalankan. */
     private fun handleVoiceCandidates(list: List<String>?): Boolean {
-        val all = list?.map { it.lowercase() }.orEmpty()
+        if (android.os.SystemClock.uptimeMillis() < ttsSpeakingUntil) return false
+        // Perintah itu pendek ("mulai", "stop scan"). Kalimat panjang = percakapan/suara lain,
+        // misalnya "scan selesai, total ..." dari pembacaan hasil → abaikan.
+        val all = list?.map { it.lowercase().trim() }
+            ?.filter { it.isNotEmpty() && it.split(Regex("\\s+")).size <= 3 }
+            .orEmpty()
         if (all.isEmpty()) return false
         fun has(vararg w: String) = all.any { t -> w.any { t.contains(it) } }
         val now = android.os.SystemClock.uptimeMillis()
@@ -228,6 +251,7 @@ class ScannerService : Service() {
 
     private fun startVoiceCommand() {
         if (!voiceEnabled) return
+        if (android.os.SystemClock.uptimeMillis() < ttsSpeakingUntil) { scheduleVoice(600); return }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
         if (speechRecognizer == null) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
@@ -2407,6 +2431,8 @@ class ScannerService : Service() {
             return
         }
         stopScanRequested = false
+        // Panel hasil scan sebelumnya menutupi halaman; kalau dibiarkan, OCR ikut membaca panel itu.
+        dismissResultOverlay()
         records.clear()
         recordCounter = 0
         pageFingerprints.clear()
@@ -2672,7 +2698,16 @@ class ScannerService : Service() {
         }
     }
 
+    private var resultOverlay: View? = null
+
+    private fun dismissResultOverlay() {
+        val v = resultOverlay ?: return
+        resultOverlay = null
+        try { wm.removeView(v) } catch (_: Exception) {}
+    }
+
     private fun showResultOverlay(summary: String) {
+        dismissResultOverlay()
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                    else WindowManager.LayoutParams.TYPE_PHONE
 
@@ -2896,12 +2931,15 @@ class ScannerService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
 
-        try { wm.addView(container, resultParams) } catch (_: Exception) { return }
+        try { wm.addView(container, resultParams); resultOverlay = container } catch (_: Exception) { return }
 
         container.addView(menuButton("✕", "TUTUP HASIL", "", currentAccent()) {
             container.animate().alpha(0f).scaleX(0.88f).scaleY(0.88f).setDuration(160)
                 .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
-                .withEndAction { try { wm.removeView(container) } catch (_: Exception) {} }.start()
+                .withEndAction {
+                    try { wm.removeView(container) } catch (_: Exception) {}
+                    if (resultOverlay === container) resultOverlay = null
+                }.start()
         })
 
         // Drag header
