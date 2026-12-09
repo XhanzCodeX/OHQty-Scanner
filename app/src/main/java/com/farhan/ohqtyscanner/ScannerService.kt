@@ -63,6 +63,8 @@ import android.speech.RecognitionListener
 class ScannerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val busy = AtomicBoolean(false)
+    @Volatile private var stopScanRequested = false
+    private var voiceErrors = 0
     private data class ScannedRecord(val item: String, val qty: Double)
     // Key = auto-increment index (urutan baris ditemukan), value = record.
     // Tidak ada dedup antar-baris — setiap blok Ownr = 1 baris nyata.
@@ -131,6 +133,7 @@ class ScannerService : Service() {
         menuScale = prefs.getFloat("menu_scale", 1f).coerceIn(FloatingPanel.MIN_SCALE, FloatingPanel.MAX_SCALE)
         soundEnabled = prefs.getBoolean("sound_enabled", true)
         hapticEnabled = prefs.getBoolean("haptic_enabled", true)
+        HapticGate.enabled = hapticEnabled
         voiceEnabled = prefs.getBoolean("voice_enabled", false)
         screenReaderEnabled = prefs.getBoolean("screen_reader_enabled", false)
         initTts()
@@ -153,9 +156,11 @@ class ScannerService : Service() {
         soundPool = SoundPool.Builder().setMaxStreams(3).setAudioAttributes(attrs).build()
     }
     private fun speakResult(text: String) {
+        if (!screenReaderEnabled) return   // toggle SCREEN READER harus benar-benar mematikan suara
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "scan_result")
     }
     private fun hapticPattern(pattern: LongArray) {
+        if (!hapticEnabled) return
         try {
             if (Build.VERSION.SDK_INT >= 31) {
                 val vm = getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -181,13 +186,19 @@ class ScannerService : Service() {
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: android.os.Bundle?) {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val cmd = matches?.firstOrNull()?.lowercase() ?: return
+                voiceErrors = 0
+                val cmd = matches?.firstOrNull()?.lowercase()
+                if (cmd == null) { handler.postDelayed({ startVoiceCommand() }, 1000); return }
                 when {
                     cmd.contains("mulai") || cmd.contains("scan") -> handler.post {
                         speakResult("Scan dimulai")
                         autoScan()
                     }
-                    cmd.contains("berhenti") || cmd.contains("stop") -> handler.post { busy.set(false) }
+                    // Minta loop scan berhenti. Jangan reset `busy` di sini: loop masih jalan
+                    // dan scan kedua bisa ikut mulai bersamaan.
+                    cmd.contains("berhenti") || cmd.contains("stop") -> handler.post {
+                        if (busy.get()) { stopScanRequested = true; update("MENGHENTIKAN SCAN…") }
+                    }
                     cmd.contains("reset") -> handler.post {
                         if (busy.get()) { update("SCAN MASIH BERJALAN • reset ditolak"); return@post }
                         records.clear(); recordCounter = 0; pageFingerprints.clear()
@@ -198,7 +209,18 @@ class ScannerService : Service() {
                 }
                 handler.postDelayed({ startVoiceCommand() }, 1000)
             }
-            override fun onError(error: Int) { handler.postDelayed({ startVoiceCommand() }, 2000) }
+            override fun onError(error: Int) {
+                // 9 = izin mikrofon tidak ada → berhenti, jangan loop terus.
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    voiceEnabled = false
+                    update("VOICE COMMAND mati • izinkan mikrofon di aplikasi lalu aktifkan lagi")
+                    return
+                }
+                voiceErrors++
+                val wait = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 3000L
+                           else (1500L * voiceErrors).coerceAtMost(10000L)
+                handler.postDelayed({ startVoiceCommand() }, wait)
+            }
             override fun onReadyForSpeech(p: android.os.Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(v: Float) {}
@@ -279,7 +301,13 @@ class ScannerService : Service() {
     private fun createNotification() {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(77, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            // Voice command butuh tipe microphone agar mic tetap jalan saat app di background (Android 14+).
+            // Hanya ditambahkan bila izin RECORD_AUDIO sudah diberikan (kalau tidak → SecurityException).
+            var fgType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            if (Build.VERSION.SDK_INT >= 30 &&
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                fgType = fgType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            startForeground(77, notification, fgType)
         } else {
             startForeground(77, notification)
         }
@@ -1953,6 +1981,7 @@ class ScannerService : Service() {
                 .apply()
             soundEnabled = newSoundEnabled
             hapticEnabled = newHapticEnabled
+            HapticGate.enabled = hapticEnabled
             voiceEnabled = newVoiceEnabled
             screenReaderEnabled = newScreenReaderEnabled
             if (voiceEnabled) handler.postDelayed({ startVoiceCommand() }, 500)
@@ -2322,6 +2351,7 @@ class ScannerService : Service() {
             update("SCAN SEDANG BERJALAN • tunggu sampai selesai")
             return
         }
+        stopScanRequested = false
         records.clear()
         recordCounter = 0
         pageFingerprints.clear()
@@ -2340,7 +2370,7 @@ class ScannerService : Service() {
                 delay(800)
                 withContext(Dispatchers.IO) { flushStaleFrames() }
 
-                while (pages < maxPages) {
+                while (pages < maxPages && !stopScanRequested) {
                     // Tunggu frame setelah perpindahan layar agar tidak membaca frame lama.
                     delay(400)
                     var text = captureAndRead()
@@ -2390,7 +2420,8 @@ class ScannerService : Service() {
                     delay(1600)
                 }
 
-                if (pages >= maxPages) stoppedReason = "Batas pengaman $maxPages langkah tercapai"
+                if (stopScanRequested) stoppedReason = "Dihentikan lewat perintah suara"
+                else if (pages >= maxPages) stoppedReason = "Batas pengaman $maxPages langkah tercapai"
                 if (records.isEmpty()) {
                     update("AUTO GAGAL • 0 record terbaca. Pastikan halaman berisi OHQty dan izin aktif.")
                     showNotDetectedPopup(

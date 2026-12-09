@@ -115,7 +115,11 @@ fun View.pressable(down: Float = 0.96f) {
     }
 }
 
+/** Saklar global getar; di-set dari pengaturan HAPTIC PATTERN. */
+object HapticGate { @Volatile var enabled = true }
+
 fun View.haptic() {
+    if (!HapticGate.enabled) return
     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
 }
 
