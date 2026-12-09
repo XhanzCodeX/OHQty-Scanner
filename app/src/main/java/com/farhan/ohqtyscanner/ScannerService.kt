@@ -115,7 +115,11 @@ class ScannerService : Service() {
     companion object {
         /** True selama screen capture benar-benar berjalan (dipakai MainActivity untuk status izin). */
         @Volatile var captureActive = false
+        /** Aksi notifikasi untuk menyembunyikan / menampilkan logo floating. */
+        const val ACTION_TOGGLE_BUBBLE = "com.farhan.ohqtyscanner.TOGGLE_BUBBLE"
     }
+
+    private var bubbleHidden = false
 
     override fun onCreate() {
         super.onCreate()
@@ -214,6 +218,11 @@ class ScannerService : Service() {
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Tombol di notifikasi: sembunyikan / tampilkan logo tanpa menyentuh capture.
+        if (intent?.action == ACTION_TOGGLE_BUBBLE) {
+            if (bubble != null) setBubbleHidden(!bubbleHidden) else stopSelf()
+            return START_NOT_STICKY
+        }
         if (!android.provider.Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -243,25 +252,92 @@ class ScannerService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun createNotification() {
+    private fun buildNotification(): Notification {
         val channelId = "ohqty_scanner"
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(NotificationChannel(channelId, "OHQty Scanner", NotificationManager.IMPORTANCE_LOW))
         }
-        val notification = if (Build.VERSION.SDK_INT >= 26) {
-            Notification.Builder(this, channelId).setContentTitle("OHQty Scanner aktif")
-                .setContentText("Tekan logo Q untuk memilih Auto Scan atau Manual Scan")
-                .setSmallIcon(android.R.drawable.ic_menu_search).build()
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this).setContentTitle("OHQty Scanner aktif")
-                .setSmallIcon(android.R.drawable.ic_menu_search).build()
-        }
+        val toggle = android.app.PendingIntent.getService(
+            this, 1,
+            Intent(this, ScannerService::class.java).setAction(ACTION_TOGGLE_BUBBLE),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val action = Notification.Action.Builder(
+            android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_view),
+            if (bubbleHidden) "TAMPILKAN LOGO" else "SEMBUNYIKAN LOGO", toggle
+        ).build()
+        val text = if (bubbleHidden) "Logo disembunyikan • ketuk layar 2x atau tekan TAMPILKAN LOGO"
+                   else "Tekan logo Q untuk memilih Auto Scan atau Manual Scan"
+        return Notification.Builder(this, channelId).setContentTitle("OHQty Scanner aktif")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_search)
+            .addAction(action)
+            .build()
+    }
+
+    private fun createNotification() {
+        val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(77, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
             startForeground(77, notification)
+        }
+    }
+
+    // ── Ketuk layar 2x untuk memunculkan logo lagi ────────────────────
+    private var tapWatcher: View? = null
+    private var lastOutsideTap = 0L
+
+    /**
+     * Jendela 1x1 yang tidak menghalangi sentuhan. FLAG_WATCH_OUTSIDE_TOUCH membuat
+     * kita menerima ACTION_OUTSIDE untuk setiap sentuhan di aplikasi lain (tanpa koordinat).
+     */
+    private fun enableTapWatcher() {
+        if (tapWatcher != null) return
+        val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                   else WindowManager.LayoutParams.TYPE_PHONE
+        val lp = WindowManager.LayoutParams(
+            1, 1, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        val v = View(this)
+        v.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastOutsideTap in 1..400) {
+                    lastOutsideTap = 0L
+                    setBubbleHidden(false)
+                } else lastOutsideTap = now
+            }
+            false
+        }
+        try { wm.addView(v, lp); tapWatcher = v } catch (_: Exception) {}
+    }
+
+    private fun disableTapWatcher() {
+        tapWatcher?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        tapWatcher = null
+        lastOutsideTap = 0L
+    }
+
+    /** Sembunyikan / tampilkan logo floating (capture tetap berjalan). */
+    private fun setBubbleHidden(hidden: Boolean) {
+        bubbleHidden = hidden
+        handler.post {
+            if (hidden) { hideMenu(); menuOpen = false }
+            bubble?.visibility = if (hidden) View.GONE else View.VISIBLE
+            panel?.let { if (hidden) it.visibility = View.GONE }
+            if (hidden) {
+                enableTapWatcher()
+                android.widget.Toast.makeText(this, "Logo disembunyikan • ketuk layar 2x untuk memunculkan", android.widget.Toast.LENGTH_LONG).show()
+            } else disableTapWatcher()
+            try {
+                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(77, buildNotification())
+            } catch (_: Exception) {}
         }
     }
 
@@ -668,10 +744,27 @@ class ScannerService : Service() {
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
             letterSpacing = .16f
         })
-        body.addView(closeBtn, LinearLayout.LayoutParams(-1, -2))
+        val hideLogoBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(12), dp(10), dp(6))
+            isClickable = true; isFocusable = true
+            pressable(0.94f)
+            setOnClickListener { it.haptic(); setBubbleHidden(true) }
+        }
+        hideLogoBtn.addView(TextView(this).apply {
+            text = "SEMBUNYIKAN LOGO"; textSize = 10.5f
+            setTextColor(Ui.alpha(pal.text, 140))
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            letterSpacing = .16f
+        })
+        val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bottomRow.addView(closeBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        bottomRow.addView(hideLogoBtn, LinearLayout.LayoutParams(0, -2, 1.2f))
+        body.addView(bottomRow, LinearLayout.LayoutParams(-1, -2))
         content.addView(body)
 
-        menuAnimItems.addAll(listOf(header, primary, row1, row2, row3, statusRow, closeBtn))
+        menuAnimItems.addAll(listOf(header, primary, row1, row2, row3, statusRow, bottomRow))
 
         // ── Panel ─────────────────────────────────────────────────────
         val rain = MatrixRainView(this).apply {
@@ -4225,6 +4318,7 @@ Instruksi:
         try { bubble?.let { wm.removeView(it) } } catch (_: Exception) {}
         try { panel?.let { wm.removeView(it) } } catch (_: Exception) {}
         endRegionSelect()
+        disableTapWatcher()
         teardownCapture()
         super.onDestroy()
     }
