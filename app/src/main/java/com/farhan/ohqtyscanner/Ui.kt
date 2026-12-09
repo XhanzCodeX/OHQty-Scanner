@@ -176,7 +176,7 @@ class IconView @JvmOverloads constructor(
 
     enum class Icon {
         BOLT, CALC, RESET, SLIDERS, SPARKLE, CLOSE, CHEVRON, HEX, CHECK,
-        GRIP, LAYERS, ACCESS, CAPTURE, RESIZE, STOP
+        GRIP, LAYERS, ACCESS, CAPTURE, RESIZE, STOP, EYE_OFF
     }
 
     var icon: Icon = icon
@@ -273,6 +273,12 @@ class IconView @JvmOverloads constructor(
             }
             Icon.STOP -> {
                 f.addRoundRect(RectF(6f, 6f, 18f, 18f), 2.5f, 2.5f, Path.Direction.CW)
+            }
+            Icon.EYE_OFF -> {
+                s.moveTo(2.5f, 12f); s.quadTo(12f, 2.5f, 21.5f, 12f)
+                s.quadTo(12f, 21.5f, 2.5f, 12f); s.close()
+                s.addCircle(12f, 12f, 3f, Path.Direction.CW)
+                s.moveTo(4f, 4f); s.lineTo(20f, 20f)
             }
         }
         built = i

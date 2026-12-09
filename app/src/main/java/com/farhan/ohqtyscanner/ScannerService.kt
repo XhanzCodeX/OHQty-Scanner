@@ -727,41 +727,42 @@ class ScannerService : Service() {
         statusRow.setOnClickListener { if (!captureActive) requestCaptureAgain() }
         body.addView(statusRow)
 
-        // ── Tutup ─────────────────────────────────────────────────────
-        val closeBtn = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(12), dp(10), dp(6))
-            isClickable = true; isFocusable = true
-            pressable(0.94f)
-            setOnClickListener { it.haptic(); hideMenu() }
-        }
-        closeBtn.addView(IconView(this, IconView.Icon.CLOSE, Ui.alpha(pal.text, 130), 2.4f),
-            LinearLayout.LayoutParams(dp(12), dp(12)).also { it.marginEnd = dp(8) })
-        closeBtn.addView(TextView(this).apply {
-            text = "TUTUP MENU"; textSize = 10.5f
-            setTextColor(Ui.alpha(pal.text, 140))
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-            letterSpacing = .16f
-        })
-        val hideLogoBtn = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(12), dp(10), dp(6))
-            isClickable = true; isFocusable = true
-            pressable(0.94f)
-            setOnClickListener { it.haptic(); setBubbleHidden(true) }
-        }
-        hideLogoBtn.addView(TextView(this).apply {
-            text = "SEMBUNYIKAN LOGO"; textSize = 10.5f
-            setTextColor(Ui.alpha(pal.text, 140))
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-            letterSpacing = .16f
-        })
+        // ── Tombol bawah: TUTUP & SEMBUNYIKAN ─────────────────────────
+        fun pillBtn(icon: IconView.Icon, label: String, tint: Int, bg: Int, stroke: Int, action: () -> Unit) =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(11), dp(10), dp(11))
+                isClickable = true; isFocusable = true
+                background = Ui.ripple(
+                    Ui.alpha(pal.accent, 70),
+                    Ui.rect(bg, dp(14).toFloat(), stroke, dp(1)),
+                    dp(14).toFloat()
+                )
+                pressable(0.95f)
+                setOnClickListener { it.haptic(); action() }
+                addView(IconView(this@ScannerService, icon, tint, 2.3f),
+                    LinearLayout.LayoutParams(dp(14), dp(14)).also { it.marginEnd = dp(7) })
+                addView(TextView(this@ScannerService).apply {
+                    text = label; textSize = 10.5f
+                    setTextColor(tint)
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                    letterSpacing = .1f
+                    maxLines = 1
+                })
+            }
+        val closeBtn = pillBtn(
+            IconView.Icon.CLOSE, "TUTUP", Ui.alpha(pal.text, 190),
+            Ui.alpha(pal.surface, 215), Ui.alpha(pal.text, 40)
+        ) { hideMenu() }
+        val hideLogoBtn = pillBtn(
+            IconView.Icon.EYE_OFF, "SEMBUNYIKAN", pal.accent,
+            Ui.alpha(pal.accent, 26), Ui.alpha(pal.accent, 120)
+        ) { setBubbleHidden(true) }
         val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bottomRow.addView(closeBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        bottomRow.addView(hideLogoBtn, LinearLayout.LayoutParams(0, -2, 1.2f))
-        body.addView(bottomRow, LinearLayout.LayoutParams(-1, -2))
+        bottomRow.addView(closeBtn, LinearLayout.LayoutParams(0, -2, 0.85f))
+        bottomRow.addView(hideLogoBtn, LinearLayout.LayoutParams(0, -2, 1.15f).also { it.marginStart = dp(8) })
+        body.addView(bottomRow, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(10) })
         content.addView(body)
 
         menuAnimItems.addAll(listOf(header, primary, row1, row2, row3, statusRow, bottomRow))
