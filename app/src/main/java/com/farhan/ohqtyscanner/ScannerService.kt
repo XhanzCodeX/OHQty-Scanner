@@ -3647,7 +3647,7 @@ Instruksi:
         // region == null → scan seluruh layar; selain itu hanya area yang dipilih.
         fun doScan(region: android.graphics.Rect?) {
             // Sembunyikan panel menu sementara agar tidak ikut ke-scan
-            val quizPanelRef = panel
+            val quizPanelRef: android.view.View? = root
             quizPanelRef?.visibility = android.view.View.GONE
             soalInput.setText("⏳ Membaca layar…")
             handler.postDelayed({
@@ -3738,11 +3738,11 @@ Instruksi:
         scanBtn.setOnClickListener {
             it.haptic()
             // Sembunyikan panel, lalu pengguna seret kotak di area yang mau di-scan.
-            panel?.visibility = android.view.View.GONE
+            root.visibility = android.view.View.GONE
             startRegionSelect(
                 onRegion = { rect -> doScan(rect) },
                 onAll = { doScan(null) },
-                onCancel = { panel?.visibility = android.view.View.VISIBLE }
+                onCancel = { root.visibility = android.view.View.VISIBLE }
             )
         }
 
