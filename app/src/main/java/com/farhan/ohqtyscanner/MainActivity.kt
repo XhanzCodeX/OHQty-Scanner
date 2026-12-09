@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -128,7 +129,7 @@ class MainActivity : Activity() {
                 info.typeText("Aktifkan floating window terlebih dahulu.")
             else {
                 val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                startActivityForResult(mgr.createScreenCaptureIntent(), requestCode)
+                startActivityForResult(captureIntent(mgr), requestCode)
             }
         }, dp(10))
         add(buildStopButton(), dp(22))
@@ -481,6 +482,18 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    companion object {
+        /**
+         * Android 14+ mengizinkan pengguna memilih "satu aplikasi" saja; capture
+         * lalu otomatis berhenti begitu aplikasi itu ditutup/ditinggalkan.
+         * Paksa mode layar penuh agar capture tidak berhenti sendiri.
+         */
+        fun captureIntent(mgr: MediaProjectionManager): Intent =
+            if (Build.VERSION.SDK_INT >= 34)
+                mgr.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+            else mgr.createScreenCaptureIntent()
+    }
 
     @Deprecated("Compatibility callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

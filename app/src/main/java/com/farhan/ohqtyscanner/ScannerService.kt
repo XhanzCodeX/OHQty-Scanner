@@ -237,7 +237,9 @@ class ScannerService : Service() {
         createNotification()
         // Floating controls ditampilkan HANYA setelah startCapture() berhasil,
         // agar bubble tidak muncul sebelum izin Screen Capture benar-benar aktif.
-        if (projection == null) startCapture(code, data)
+        // Token baru dari izin ulang: bersihkan sisa capture lama (jika ada) lalu mulai lagi.
+        if (projection != null) teardownCapture()
+        startCapture(code, data)
         return START_NOT_STICKY
     }
 
@@ -272,12 +274,9 @@ class ScannerService : Service() {
                 override fun onStop() {
                     captureActive = false
                     handler.post {
-                        update("SCREEN CAPTURE BERHENTI • aktifkan ulang dari aplikasi")
-                        display?.release()
-                        display = null
-                        reader?.close()
-                        reader = null
-                        projection = null
+                        teardownCapture(stopProjection = false)
+                        update("SCREEN CAPTURE BERHENTI • mengaktifkan ulang…")
+                        requestCaptureAgain()
                     }
                 }
             }
@@ -294,6 +293,37 @@ class ScannerService : Service() {
         } catch (e: Exception) {
             captureActive = false
             update("CAPTURE GAGAL • ${e.message ?: "izinkan screen capture ulang"}")
+        }
+    }
+
+    /** Lepas VirtualDisplay/ImageReader/projection tanpa menyentuh bubble & menu. */
+    private fun teardownCapture(stopProjection: Boolean = true) {
+        captureActive = false
+        try { display?.release() } catch (_: Exception) {}
+        display = null
+        try { reader?.close() } catch (_: Exception) {}
+        reader = null
+        val p = projection
+        val cb = projectionCallback
+        projection = null
+        projectionCallback = null
+        if (p != null) {
+            if (cb != null) try { p.unregisterCallback(cb) } catch (_: Exception) {}
+            if (stopProjection) try { p.stop() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Minta izin Screen Capture lagi langsung dari bubble. Bubble overlay yang
+     * terlihat memberi izin memulai activity dari background.
+     */
+    private fun requestCaptureAgain() {
+        if (captureActive) return
+        try {
+            startActivity(Intent(this, CaptureRequestActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        } catch (_: Exception) {
+            update("SCREEN CAPTURE BERHENTI • ketuk di sini / buka aplikasi untuk aktifkan")
         }
     }
 
@@ -512,6 +542,7 @@ class ScannerService : Service() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         statusRow.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        statusRow.setOnClickListener { if (!captureActive) requestCaptureAgain() }
         body.addView(statusRow)
 
         // ── Tutup ─────────────────────────────────────────────────────
@@ -2082,6 +2113,11 @@ class ScannerService : Service() {
     }
 
     private fun autoScan() {
+        if (!captureActive && ScrollAccessibilityService.current == null) {
+            update("SCREEN CAPTURE BERHENTI • mengaktifkan ulang…")
+            requestCaptureAgain()
+            return
+        }
         if (!busy.compareAndSet(false, true)) {
             update("SCAN SEDANG BERJALAN • tunggu sampai selesai")
             return
@@ -4067,9 +4103,7 @@ Instruksi:
         scope.cancel()
         try { bubble?.let { wm.removeView(it) } } catch (_: Exception) {}
         try { panel?.let { wm.removeView(it) } } catch (_: Exception) {}
-        display?.release(); reader?.close()
-        projectionCallback?.let { callback -> try { projection?.unregisterCallback(callback) } catch (_: Exception) {} }
-        projection?.stop()
+        teardownCapture()
         super.onDestroy()
     }
 }
