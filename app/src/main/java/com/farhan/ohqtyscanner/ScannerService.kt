@@ -1033,10 +1033,10 @@ class ScannerService : Service() {
         )
         val root = wrapScalablePanel(content, baseW, accent, pal.accent2, "scale_calc", calcBg, calcParams)
 
+        // Pop-in animation (alpha/scale di-set SEBELUM addView agar tidak ada kedipan)
+        root.alpha = 0f; root.scaleX = 0.82f; root.scaleY = 0.82f
         try { wm.addView(root, calcParams) } catch (_: Exception) { return }
 
-        // Pop-in animation
-        root.alpha = 0f; root.scaleX = 0.82f; root.scaleY = 0.82f
         root.animate().alpha(1f).scaleX(1f).scaleY(1f)
             .setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
 
@@ -1085,7 +1085,8 @@ class ScannerService : Service() {
         scaleKey: String,
         bg: android.graphics.drawable.Drawable,
         windowParams: WindowManager.LayoutParams,
-        cornerPx: Float = dp(22).toFloat()
+        cornerPx: Float = dp(22).toFloat(),
+        elevationPx: Float = dp(24).toFloat()
     ): FloatingPanel {
         val grip = IconView(this, IconView.Icon.RESIZE, Ui.alpha(accent, 170)).apply {
             setPadding(dp(12), dp(12), dp(5), dp(5))
@@ -1098,9 +1099,27 @@ class ScannerService : Service() {
             if (done) prefs.edit().putFloat(scaleKey, s).apply()
         }
         panel.background = bg
-        panel.elevation = dp(24).toFloat()
+        panel.elevation = elevationPx
         return panel
     }
+
+    /**
+     * ScrollView yang MEMBATASI tingginya sendiri ke [maxHeightProvider] px, berapa pun
+     * spec tinggi yang diberikan induknya. Dipakai di dalam panel yang di-resize lewat skala
+     * (FloatingPanel mengukur kontennya dengan tinggi UNSPECIFIED / menyesuaikan konten),
+     * supaya daftar yang panjang (chat, dsb) tidak melebar menampung semua item sekaligus —
+     * tetap dibatasi lalu discroll, sekaligus tetap ikut membesar/mengecil saat panel di-scale.
+     */
+    private fun cappedScrollView(maxHeightProvider: () -> Int): ScrollView =
+        object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val capped = MeasureSpec.makeMeasureSpec(maxHeightProvider(), MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, capped)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
 
     private fun evaluateExpression(expression: String): Double? {
         val source = expression.replace(" ", "").replace(',', '.')
@@ -2492,18 +2511,9 @@ class ScannerService : Service() {
 
         val dm = resources.displayMetrics
         val chatW = (dm.widthPixels * 0.93).toInt()
-        val chatH = (dm.heightPixels * 0.78).toInt()
 
-        // ── Root container ──────────────────────────────────────────
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Ui.grad(
-                intArrayOf(Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.6f), 252), Ui.alpha(pal.bgDeep, 254)),
-                GradientDrawable.Orientation.TOP_BOTTOM, dp(20).toFloat(),
-                Ui.alpha(accent, 100), dp(1)
-            )
-            elevation = dp(28).toFloat()
-        }
+        // ── Konten (dibungkus panel scalable di bawah) ─────────────────
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         // ── Header ──────────────────────────────────────────────────
         val header = LinearLayout(this).apply {
@@ -2569,10 +2579,10 @@ class ScannerService : Service() {
         closeBtn.addView(IconView(this, IconView.Icon.CLOSE, Ui.alpha(pal.text, 190), 2.5f),
             FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
-        root.addView(header)
+        content.addView(header)
 
         // Divider accent
-        root.addView(View(this).apply {
+        content.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1))
             background = Ui.grad(
                 intArrayOf(Color.TRANSPARENT, Ui.alpha(accent, 110), Ui.alpha(pal.accent2, 60), Color.TRANSPARENT),
@@ -2581,17 +2591,19 @@ class ScannerService : Service() {
         })
 
         // ── Chat messages area ───────────────────────────────────────
+        // Tinggi area pesan DIBATASI sendiri (cappedScrollView), supaya tetap bisa
+        // discroll meski panel ini di-scale/resize (panel mengukur konten apa adanya,
+        // jadi list tanpa batas tinggi akan "memanjang" menampung semua pesan sekaligus).
+        var chatScrollCapPx = (dm.heightPixels * 0.42).toInt()
         val chatBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(10), dp(10), dp(6))
         }
-        val scrollView = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
+        val scrollView = cappedScrollView { chatScrollCapPx }.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
             addView(chatBox)
         }
-        root.addView(scrollView)
+        content.addView(scrollView)
 
         // Helper: tambah bubble chat
         fun addBubble(text: String, isUser: Boolean) {
@@ -2691,7 +2703,7 @@ class ScannerService : Service() {
         }
 
         // ── Divider tipis sebelum input ──────────────────────────────
-        root.addView(View(this).apply {
+        content.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1))
             background = Ui.rect(Ui.alpha(pal.surfaceHi, 120), 0f)
         })
@@ -2747,7 +2759,7 @@ class ScannerService : Service() {
         inputRow.addView(sendBtn, LinearLayout.LayoutParams(dp(42), dp(42)).also {
             it.bottomMargin = dp(1)
         })
-        root.addView(inputRow)
+        content.addView(inputRow)
 
         // ── Logika kirim pesan ───────────────────────────────────────
         fun sendMessage() {
@@ -2961,7 +2973,7 @@ class ScannerService : Service() {
 
         // ── Window params ────────────────────────────────────────────
         val chatParams = WindowManager.LayoutParams(
-            chatW, chatH, type,
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
@@ -2971,42 +2983,35 @@ class ScannerService : Service() {
             y = (dm.heightPixels * 0.07).toInt()
         }
 
-        // Keyboard resize otomatis
-        val kbH = (dm.heightPixels * 0.40).toInt()
+        val chatBg = Ui.grad(
+            intArrayOf(Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.6f), 252), Ui.alpha(pal.bgDeep, 254)),
+            GradientDrawable.Orientation.TOP_BOTTOM, dp(20).toFloat(), Ui.alpha(accent, 100), dp(1)
+        )
+        val root = wrapScalablePanel(content, chatW, accent, pal.accent2, "scale_chat", chatBg, chatParams, dp(20).toFloat(), dp(28).toFloat())
+
+        // Keyboard muncul → panel digeser ke atas & area pesan dipersempit sedikit,
+        // supaya kotak input selalu kelihatan di atas keyboard.
+        val chatYNormal = (dm.heightPixels * 0.07).toInt()
+        val chatScrollCapNormal = (dm.heightPixels * 0.42).toInt()
+        val chatScrollCapFocused = (dm.heightPixels * 0.22).toInt()
         inputField.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) {
-                chatParams.height = dm.heightPixels - kbH - dp(16)
-                chatParams.y = dp(8)
-            } else {
-                chatParams.height = chatH
-                chatParams.y = (dm.heightPixels * 0.07).toInt()
-            }
+            chatScrollCapPx = if (hasFocus) chatScrollCapFocused else chatScrollCapNormal
+            chatParams.y = if (hasFocus) dp(8) else chatYNormal
+            scrollView.requestLayout()
+            root.requestLayout()
             try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
         }
 
-        // Drag & double-tap fullscreen
-        var dxC = 0f; var dyC = 0f; var lastTap = 0L; var isFullscreen = false
+        // Drag header (geser posisi panel) — resize lebar/tinggi pakai pinch
+        // atau seret grip di pojok kanan-bawah, sama seperti menu utama.
+        var dxC = 0f; var dyC = 0f
         header.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    dxC = chatParams.x - e.rawX; dyC = chatParams.y - e.rawY
-                    val now = System.currentTimeMillis()
-                    if (now - lastTap < 280) {
-                        isFullscreen = !isFullscreen
-                        chatParams.width  = if (isFullscreen) (dm.widthPixels * 0.98).toInt() else chatW
-                        chatParams.height = if (isFullscreen) (dm.heightPixels * 0.93).toInt() else chatH
-                        chatParams.x = if (isFullscreen) (dm.widthPixels * 0.01).toInt() else (dm.widthPixels * 0.035).toInt()
-                        chatParams.y = if (isFullscreen) dp(8) else (dm.heightPixels * 0.07).toInt()
-                        try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
-                    }
-                    lastTap = now
-                }
+                MotionEvent.ACTION_DOWN -> { dxC = chatParams.x - e.rawX; dyC = chatParams.y - e.rawY }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!isFullscreen) {
-                        chatParams.x = (e.rawX + dxC).toInt()
-                        chatParams.y = (e.rawY + dyC).toInt()
-                        try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
-                    }
+                    chatParams.x = (e.rawX + dxC).toInt()
+                    chatParams.y = (e.rawY + dyC).toInt()
+                    try { wm.updateViewLayout(root, chatParams) } catch (_: Exception) {}
                 }
             }
             true
@@ -3068,15 +3073,10 @@ class ScannerService : Service() {
 
         val rootW = minOf(dp(360), dm.widthPixels - dp(16))
 
-        // ── Root ────────────────────────────────────────────────────
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Ui.grad(
-                intArrayOf(Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.6f), 252), Ui.alpha(pal.bgDeep, 254)),
-                GradientDrawable.Orientation.TOP_BOTTOM, dp(22).toFloat(), Ui.alpha(accent, 100), dp(1)
-            )
-            elevation = dp(28).toFloat()
-        }
+        // ── Konten (dibungkus panel scalable di bawah) ─────────────────
+        // lateinit karena tombol BACK di header dibuat lebih dulu dari panel-nya
+        lateinit var root: FloatingPanel
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         // ── Header ──────────────────────────────────────────────────
         val header = LinearLayout(this).apply {
@@ -3130,10 +3130,10 @@ class ScannerService : Service() {
                 .withEndAction { try { wm.removeView(root) } catch (_: Exception) {}; showMenu() }.start()
         }
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
-        root.addView(header)
+        content.addView(header)
 
         // Divider
-        root.addView(View(this).apply {
+        content.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1))
             background = Ui.grad(
                 intArrayOf(Color.TRANSPARENT, Ui.alpha(accent, 110), Color.TRANSPARENT),
@@ -3241,11 +3241,11 @@ class ScannerService : Service() {
             addView(body)
         }
         val maxH = (dm.heightPixels * 0.70).toInt()
-        root.addView(scrollBody, LinearLayout.LayoutParams(-1, maxH.coerceAtMost(dp(560))))
+        content.addView(scrollBody, LinearLayout.LayoutParams(-1, maxH.coerceAtMost(dp(560))))
 
         // ── Window params ────────────────────────────────────────────
         val params = WindowManager.LayoutParams(
-            rootW, WindowManager.LayoutParams.WRAP_CONTENT, type,
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -3255,6 +3255,14 @@ class ScannerService : Service() {
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
+        val quizBg = Ui.grad(
+            intArrayOf(Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.6f), 252), Ui.alpha(pal.bgDeep, 254)),
+            GradientDrawable.Orientation.TOP_BOTTOM, dp(22).toFloat(), Ui.alpha(accent, 100), dp(1)
+        )
+        root = wrapScalablePanel(content, rootW, accent, pal.accent2, "scale_quiz", quizBg, params, dp(22).toFloat(), dp(28).toFloat())
+
+        // Pop-in animasi (alpha/scale di-set SEBELUM addView agar tidak ada kedipan)
+        root.alpha = 0f; root.scaleX = 0.84f; root.scaleY = 0.84f
         try { wm.addView(root, params) } catch (_: Exception) { return }
 
         // ── Drag header ──────────────────────────────────────────────
@@ -3507,7 +3515,6 @@ Instruksi:
         }
 
         // Pop-in animasi
-        root.alpha = 0f; root.scaleX = 0.84f; root.scaleY = 0.84f
         root.animate().alpha(1f).scaleX(1f).scaleY(1f)
             .setDuration(280).setInterpolator(android.view.animation.OvershootInterpolator(1.5f)).start()
     }
@@ -3527,15 +3534,8 @@ Instruksi:
         // ── Tab state ────────────────────────────────────────────────
         var activeTab = 0  // 0 = Scan, 1 = Soal
 
-        // ── Root ─────────────────────────────────────────────────────
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Ui.grad(
-                intArrayOf(Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.6f), 252), Ui.alpha(pal.bgDeep, 254)),
-                GradientDrawable.Orientation.TOP_BOTTOM, dp(22).toFloat(), Ui.alpha(accent, 100), dp(1)
-            )
-            elevation = dp(28).toFloat()
-        }
+        // ── Konten (dibungkus panel scalable di bawah) ─────────────────
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         // ── Header ───────────────────────────────────────────────────
         val header = LinearLayout(this).apply {
@@ -3589,10 +3589,10 @@ Instruksi:
         closeBtn.addView(IconView(this, IconView.Icon.CLOSE, Ui.alpha(pal.text, 190), 2.5f),
             FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
-        root.addView(header)
+        content.addView(header)
 
         // Divider
-        root.addView(View(this).apply {
+        content.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1))
             background = Ui.grad(
                 intArrayOf(Color.TRANSPARENT, Ui.alpha(accent, 110), Color.TRANSPARENT),
@@ -3638,7 +3638,7 @@ Instruksi:
         tabBar.addView(tabScan, LinearLayout.LayoutParams(0, -2, 1f))
         tabBar.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
         tabBar.addView(tabSoal, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(tabBar, LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = dp(2) })
+        content.addView(tabBar, LinearLayout.LayoutParams(-1, -2).also { it.bottomMargin = dp(2) })
 
         // Tab indicator line
         val tabIndicator = View(this).apply {
@@ -3646,15 +3646,15 @@ Instruksi:
             background = Ui.grad(intArrayOf(Color.TRANSPARENT, Ui.alpha(accent, 90), Color.TRANSPARENT),
                 GradientDrawable.Orientation.LEFT_RIGHT, 0f)
         }
-        root.addView(tabIndicator)
+        content.addView(tabIndicator)
 
         // ── Content container (swap on tab click) ─────────────────────
         val contentHolder = android.widget.FrameLayout(this)
         val maxH = (dm.heightPixels * 0.60).toInt().coerceAtMost(dp(480))
-        root.addView(contentHolder, LinearLayout.LayoutParams(-1, maxH))
+        content.addView(contentHolder, LinearLayout.LayoutParams(-1, maxH))
 
         // ── Tombol bawah (clear) ──────────────────────────────────────
-        root.addView(View(this).apply {
+        content.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1))
             background = Ui.rect(Ui.alpha(pal.text, 15), 0f)
         })
@@ -3668,7 +3668,7 @@ Instruksi:
             background = Ui.ripple(Color.argb(60, 255, 92, 110),
                 android.graphics.drawable.ColorDrawable(Color.TRANSPARENT), 0f)
         }
-        root.addView(clearBtn)
+        content.addView(clearBtn)
 
         // ── Fungsi buat konten tab Scan ───────────────────────────────
         fun buildScanContent(): View {
@@ -3873,12 +3873,20 @@ Instruksi:
 
         // ── Window params ─────────────────────────────────────────────
         val params = WindowManager.LayoutParams(
-            rootW, WindowManager.LayoutParams.WRAP_CONTENT, type,
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
 
+        val historyBg = Ui.grad(
+            intArrayOf(Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.6f), 252), Ui.alpha(pal.bgDeep, 254)),
+            GradientDrawable.Orientation.TOP_BOTTOM, dp(22).toFloat(), Ui.alpha(accent, 100), dp(1)
+        )
+        val root = wrapScalablePanel(content, rootW, accent, pal.accent2, "scale_history", historyBg, params, dp(22).toFloat(), dp(28).toFloat())
+
+        // Pop-in animasi (alpha/scale di-set SEBELUM addView agar tidak ada kedipan)
+        root.alpha = 0f; root.scaleX = 0.84f; root.scaleY = 0.84f
         try { wm.addView(root, params) } catch (_: Exception) { return }
 
         // Drag
@@ -3917,7 +3925,6 @@ Instruksi:
             dismissHistory()
         }
 
-        root.alpha = 0f; root.scaleX = 0.84f; root.scaleY = 0.84f
         root.animate().alpha(1f).scaleX(1f).scaleY(1f)
             .setDuration(280).setInterpolator(android.view.animation.OvershootInterpolator(1.5f)).start()
     }
