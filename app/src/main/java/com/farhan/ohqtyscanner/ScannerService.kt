@@ -820,16 +820,8 @@ class ScannerService : Service() {
         val dm = resources.displayMetrics
         val baseW = minOf(dp(304), dm.widthPixels - dp(16)).coerceAtLeast(dp(220))
 
-        // ── Root ────────────────────────────────────────────────────
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Ui.grad(
-                intArrayOf(Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.6f), 248), Ui.alpha(pal.bgDeep, 250)),
-                GradientDrawable.Orientation.TOP_BOTTOM, dp(22).toFloat(),
-                Ui.alpha(accent, 90), dp(1)
-            )
-            elevation = dp(24).toFloat()
-        }
+        // ── Konten (dibungkus panel scalable di bawah) ─────────────────
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         // ── Display ──────────────────────────────────────────────────
         val displayExpr = TextView(this).apply {
@@ -907,10 +899,10 @@ class ScannerService : Service() {
             FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
         header.addView(backBtnCalc, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginEnd = dp(8) })
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(32), dp(32)))
-        root.addView(header)
+        content.addView(header)
 
         // Gradien divider
-        root.addView(View(this).apply {
+        content.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1))
             background = Ui.grad(
                 intArrayOf(Color.TRANSPARENT, Ui.alpha(accent, 100), Color.TRANSPARENT),
@@ -927,9 +919,9 @@ class ScannerService : Service() {
         }
         displayArea.addView(displayExpr, LinearLayout.LayoutParams(-1, -2))
         displayArea.addView(displayResult, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(4) })
-        root.addView(displayArea)
+        content.addView(displayArea)
 
-        root.addView(View(this).apply {
+        content.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(1))
             background = Ui.rect(Ui.alpha(pal.text, 18), 0f)
         })
@@ -1021,11 +1013,11 @@ class ScannerService : Service() {
             }
             grid.addView(rowLayout)
         }
-        root.addView(grid)
+        content.addView(grid)
 
         // ── Window ───────────────────────────────────────────────────
         val calcParams = WindowManager.LayoutParams(
-            baseW, WindowManager.LayoutParams.WRAP_CONTENT, type,
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
@@ -1034,9 +1026,14 @@ class ScannerService : Service() {
         ).apply { gravity = Gravity.CENTER
             softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE }
 
-        try { wm.addView(root, calcParams) } catch (_: Exception) { return }
+        val calcBg = Ui.grad(
+            intArrayOf(Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.6f), 248), Ui.alpha(pal.bgDeep, 250)),
+            GradientDrawable.Orientation.TOP_BOTTOM, dp(22).toFloat(),
+            Ui.alpha(accent, 90), dp(1)
+        )
+        val root = wrapScalablePanel(content, baseW, accent, pal.accent2, "scale_calc", calcBg, calcParams)
 
-        attachResizeGrip(root, calcParams, accent, dp(200), (dm.widthPixels * 0.95f).toInt())
+        try { wm.addView(root, calcParams) } catch (_: Exception) { return }
 
         // Pop-in animation
         root.alpha = 0f; root.scaleX = 0.82f; root.scaleY = 0.82f
@@ -1074,72 +1071,35 @@ class ScannerService : Service() {
 
 
     /**
-     * Grip resize (pojok kanan bawah) untuk panel overlay.
-     * - Jendela grip dibuat terpisah, posisinya DISINKRONKAN ke posisi layar panel
-     *   (getLocationOnScreen), jadi ikut saat panel digeser/animasi.
-     * - Otomatis DIHAPUS ketika panel lepas dari window (tidak ada kotak titik yang tertinggal).
+     * Bungkus [content] dengan FloatingPanel agar panel bisa di-resize dengan HALUS —
+     * seret pojok kanan-bawah atau cubit (pinch) — persis seperti menu utama,
+     * lengkap dengan border gradien yang ikut "bernapas" dan membesar proporsional.
+     * Skala disimpan di prefs[scaleKey] supaya diingat lain kali panel ini dibuka.
+     * [windowParams] di-update otomatis tiap skala berubah agar jendela ikut membesar/mengecil.
      */
-    private fun attachResizeGrip(root: View, rootParams: WindowManager.LayoutParams, accent: Int, minW: Int, maxW: Int) {
-        val size = dp(36)
-        val grip = FrameLayout(this).apply {
-            background = Ui.rect(Ui.alpha(accent, 60), dp(10).toFloat())
+    private fun wrapScalablePanel(
+        content: View,
+        baseWidthPx: Int,
+        accent: Int,
+        accent2: Int,
+        scaleKey: String,
+        bg: android.graphics.drawable.Drawable,
+        windowParams: WindowManager.LayoutParams,
+        cornerPx: Float = dp(22).toFloat()
+    ): FloatingPanel {
+        val grip = IconView(this, IconView.Icon.RESIZE, Ui.alpha(accent, 170)).apply {
+            setPadding(dp(12), dp(12), dp(5), dp(5))
         }
-        grip.addView(IconView(this, IconView.Icon.GRIP, Ui.alpha(accent, 180)),
-            FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-        val gp = WindowManager.LayoutParams(
-            size, size, rootParams.type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START }
-
-        var added = false
-        val loc = IntArray(2)
-        val sync = android.view.ViewTreeObserver.OnPreDrawListener {
-            if (root.width > 0 && root.isAttachedToWindow) {
-                root.getLocationOnScreen(loc)
-                val nx = loc[0] + (root.width * root.scaleX).toInt() - size
-                val ny = loc[1] + (root.height * root.scaleY).toInt() - size
-                if (!added) {
-                    gp.x = nx; gp.y = ny
-                    try { wm.addView(grip, gp); added = true } catch (_: Exception) {}
-                } else if (nx != gp.x || ny != gp.y) {
-                    gp.x = nx; gp.y = ny
-                    try { wm.updateViewLayout(grip, gp) } catch (_: Exception) {}
-                }
-            }
-            true
+        val rain = View(this) // placeholder transparan, tanpa efek matrix-rain
+        val savedScale = prefs.getFloat(scaleKey, 1f).coerceIn(FloatingPanel.MIN_SCALE, FloatingPanel.MAX_SCALE)
+        lateinit var panel: FloatingPanel
+        panel = FloatingPanel(this, rain, content, grip, baseWidthPx, cornerPx, accent, accent2, savedScale) { s, done ->
+            try { wm.updateViewLayout(panel, windowParams) } catch (_: Exception) {}
+            if (done) prefs.edit().putFloat(scaleKey, s).apply()
         }
-
-        var startW = 0; var startRX = 0f
-        grip.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { startW = rootParams.width; startRX = e.rawX; true }
-                MotionEvent.ACTION_MOVE -> {
-                    // Panel berpusat (Gravity.CENTER) → lebar bertambah 2x pergeseran jari.
-                    val dx = ((e.rawX - startRX) * 2).toInt()
-                    rootParams.width = (startW + dx).coerceIn(minW, maxW.coerceAtLeast(minW))
-                    try { wm.updateViewLayout(root, rootParams) } catch (_: Exception) {}
-                    true
-                }
-                else -> false
-            }
-        }
-
-        val listener = object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {
-                v.viewTreeObserver.addOnPreDrawListener(sync); v.invalidate()
-            }
-            override fun onViewDetachedFromWindow(v: View) {
-                val vto = v.viewTreeObserver
-                if (vto.isAlive) vto.removeOnPreDrawListener(sync)
-                if (added) { try { wm.removeView(grip) } catch (_: Exception) {}; added = false }
-                v.removeOnAttachStateChangeListener(this)
-            }
-        }
-        root.addOnAttachStateChangeListener(listener)
-        if (root.isAttachedToWindow) listener.onViewAttachedToWindow(root)
+        panel.background = bg
+        panel.elevation = dp(24).toFloat()
+        return panel
     }
 
     private fun evaluateExpression(expression: String): Double? {
@@ -1965,7 +1925,6 @@ class ScannerService : Service() {
 
         try { wm.addView(root, params) } catch (_: Exception) { return }
 
-        attachResizeGrip(root, params, accent, dp(260), (resources.displayMetrics.widthPixels * 0.95f).toInt())
         scanningOverlay = root
 
         // Efek pop up bounce masuk
@@ -3088,7 +3047,6 @@ class ScannerService : Service() {
             update("Gagal buka Chat AI: ${e.message}"); return
         }
 
-        attachResizeGrip(root, chatParams, accent, dp(260), (dm.widthPixels * 0.98f).toInt())
         root.animate().alpha(1f).scaleX(1f).scaleY(1f)
             .setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
     }
