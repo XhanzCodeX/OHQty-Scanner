@@ -65,7 +65,7 @@ class ScannerService : Service() {
     private val busy = AtomicBoolean(false)
     @Volatile private var stopScanRequested = false
     private var voiceErrors = 0
-    private data class ScannedRecord(val item: String, val qty: Double)
+    private data class ScannedRecord(val item: String, val qty: Double, val loc: String = "")
     // Key = auto-increment index (urutan baris ditemukan), value = record.
     // Tidak ada dedup antar-baris — setiap blok Ownr = 1 baris nyata.
     private val records = linkedMapOf<String, ScannedRecord>()
@@ -136,6 +136,12 @@ class ScannerService : Service() {
         HapticGate.enabled = hapticEnabled
         voiceEnabled = prefs.getBoolean("voice_enabled", false)
         screenReaderEnabled = prefs.getBoolean("screen_reader_enabled", false)
+        // Bila service sebelumnya mati saat musik dibisukan untuk voice, pulihkan.
+        if (prefs.getBoolean("beep_muted", false)) {
+            try { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager)
+                .adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+            prefs.edit().putBoolean("beep_muted", false).apply()
+        }
         initTts()
         initSoundPool()
         if (voiceEnabled) handler.postDelayed({ startVoiceCommand() }, 2000)
@@ -144,6 +150,11 @@ class ScannerService : Service() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = java.util.Locale("id", "ID")
+                try {
+                    tts?.setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                } catch (_: Exception) {}
                 tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                     override fun onStart(id: String?) {}
                     // Setelah selesai bicara, tunggu sebentar (gema) baru mic dibuka lagi.
@@ -205,7 +216,27 @@ class ScannerService : Service() {
         handler.postDelayed(voiceRestart, delayMs)
     }
 
+    // Bunyi "ting" mic tiap siklus dengar dibisukan lewat STREAM_MUSIC, hanya bila tidak ada musik/video.
+    private val audioMgr by lazy { getSystemService(AUDIO_SERVICE) as android.media.AudioManager }
+    private var beepMuted = false
+    private fun muteVoiceBeep() {
+        try {
+            if (audioMgr.isMusicActive) { unmuteVoiceBeep(); return }
+            if (beepMuted) return
+            audioMgr.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, 0)
+            beepMuted = true
+            prefs.edit().putBoolean("beep_muted", true).apply()
+        } catch (_: Exception) {}
+    }
+    private fun unmuteVoiceBeep() {
+        if (!beepMuted) return
+        try { audioMgr.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+        beepMuted = false
+        prefs.edit().putBoolean("beep_muted", false).apply()
+    }
+
     private fun stopVoiceCommand() {
+        unmuteVoiceBeep()
         handler.removeCallbacks(voiceRestart)
         try { speechRecognizer?.destroy() } catch (_: Exception) {}
         speechRecognizer = null
@@ -253,6 +284,7 @@ class ScannerService : Service() {
         if (!voiceEnabled) return
         if (android.os.SystemClock.uptimeMillis() < ttsSpeakingUntil) { scheduleVoice(600); return }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        muteVoiceBeep()
         if (speechRecognizer == null) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
             speechRecognizer?.setRecognitionListener(object : RecognitionListener {
@@ -276,6 +308,7 @@ class ScannerService : Service() {
                         // Izin mikrofon tidak ada → berhenti total, jangan loop.
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                             voiceEnabled = false
+                            unmuteVoiceBeep()
                             update("VOICE COMMAND mati • izinkan mikrofon di aplikasi lalu aktifkan lagi")
                         }
                         // Hening / tidak ada yang cocok itu normal: dengarkan lagi SEKARANG.
@@ -2543,7 +2576,14 @@ class ScannerService : Service() {
 
                     val service = ScrollAccessibilityService.current
                     if (service == null) {
-                        stoppedReason = "Accessibility terputus; aktifkan layanan OHQty Scanner"
+                        stoppedReason = "Accessibility mati. Pengaturan > Aksesibilitas > OHQty Scanner: matikan lalu nyalakan lagi"
+                        handler.post {
+                            android.widget.Toast.makeText(this@ScannerService, "Accessibility OHQty Scanner mati. Nyalakan lagi lalu scan ulang.", android.widget.Toast.LENGTH_LONG).show()
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) {}
+                        }
                         break
                     }
                     val requested = service.scrollForward()
@@ -2701,21 +2741,27 @@ class ScannerService : Service() {
         for (block in blocks) {
             val owner = ownerRegex.find(block)?.groupValues?.get(1)?.uppercase(Locale.US) ?: continue
             val item  = itemRegex.find(block)?.groupValues?.get(1)?.trim()?.uppercase(Locale.US) ?: continue
-            val loc   = locRegex.find(block)?.groupValues?.get(1)?.uppercase(Locale.US).orEmpty()
+            val locs = locRegex.findAll(block).map { it.range.first to it.groupValues[1].uppercase(Locale.US) }.toList()
+            fun locFor(pos: Int): String =
+                (locs.lastOrNull { it.first <= pos } ?: locs.firstOrNull())?.second.orEmpty()
 
-            // Cari OHQty di blok ini dulu; fallback ke 4 baris sebelum blok
-            val ohqtyStr = ohqtyRegex.find(block)?.groupValues?.get(1) ?: run {
-                val blockStart = normalized.indexOf(block)
-                if (blockStart <= 0) return@run null
-                val preceding = normalized.substring(0, blockStart)
-                val recentLines = preceding.lines().takeLast(4).joinToString("\n")
-                ohqtyRegex.find(recentLines)?.groupValues?.get(1)
+            // Satu blok bisa memuat beberapa pasang Avail/OHQty (beberapa lot) → ambil SEMUA.
+            val matches = ohqtyRegex.findAll(block).toList()
+            if (matches.isNotEmpty()) {
+                for (m in matches) {
+                    val qty = m.groupValues[1].replace(',', '.').toDoubleOrNull() ?: continue
+                    records["${recordCounter++}"] = ScannedRecord(item, qty, locFor(m.range.first))
+                    added++
+                }
+                continue
             }
-            val qty = ohqtyStr?.replace(',', '.')?.toDoubleOrNull() ?: continue
-
-            // Simpan dengan counter unik — tidak ada dedup antar-baris
-            val key = "${recordCounter++}"
-            records[key] = ScannedRecord(item, qty)
+            // Fallback: OHQty ada di 4 baris sebelum blok
+            val blockStart = normalized.indexOf(block)
+            if (blockStart <= 0) continue
+            val recentLines = normalized.substring(0, blockStart).lines().takeLast(4).joinToString("\n")
+            val qty = ohqtyRegex.find(recentLines)?.groupValues?.get(1)
+                ?.replace(',', '.')?.toDoubleOrNull() ?: continue
+            records["${recordCounter++}"] = ScannedRecord(item, qty, locs.firstOrNull()?.second.orEmpty())
             added++
         }
         return added
@@ -2743,9 +2789,14 @@ class ScannerService : Service() {
         .groupBy { it.item }
         .mapValues { (_, rows) -> rows.sumOf { it.qty } }
     private fun resultSummary(): String {
-        val lines = itemTotals().toSortedMap().map { (item, qty) ->
-            "$item = ${String.format(Locale.US, "%.1f", qty)}"
-        }
+        // Per item + lokasi: "ITEM @ LOC = qty" (tanpa lokasi → "ITEM = qty")
+        val lines = records.values
+            .groupBy { it.item to it.loc }
+            .toSortedMap(compareBy({ it.first }, { it.second }))
+            .map { (key, rows) ->
+                val name = if (key.second.isBlank()) key.first else "${key.first} @ ${key.second}"
+                "$name = ${String.format(Locale.US, "%.1f", rows.sumOf { it.qty })}"
+            }
         return (lines + "TOTAL KESELURUHAN = ${total()}").joinToString("\n")
     }
     private fun showResults() {
@@ -4453,6 +4504,7 @@ Instruksi:
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         voiceEnabled = false
+        unmuteVoiceBeep()
         try { scanningOverlay?.let { wm.removeView(it) } } catch (_: Exception) {}
         scanningOverlay = null
         try { notDetectedOverlay?.let { wm.removeView(it) } } catch (_: Exception) {}
