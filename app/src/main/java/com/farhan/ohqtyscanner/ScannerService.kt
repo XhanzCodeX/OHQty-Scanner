@@ -1538,31 +1538,31 @@ class ScannerService : Service() {
         ).apply { gravity = Gravity.TOP or Gravity.START }
 
         // ── Root card ─────────────────────────────────────────────────
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Ui.grad(
-                intArrayOf(
-                    Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.65f), 252),
-                    Ui.alpha(pal.bgDeep, 254)
-                ),
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                dp(26).toFloat(), Ui.alpha(accent, 70), dp(1)
-            )
-            elevation = dp(32).toFloat()
-        }
+        // Latar & border kartu dipasang di FloatingPanel (agar bisa di-resize), bukan di kartu.
+        val settingsBg = Ui.grad(
+            intArrayOf(
+                Ui.alpha(Ui.mix(pal.bg, pal.surfaceHi, 0.65f), 252),
+                Ui.alpha(pal.bgDeep, 254)
+            ),
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            dp(26).toFloat(), Ui.alpha(accent, 70), dp(1)
+        )
+        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val cardW = minOf((dm.widthPixels * 0.92f).toInt(), dp(420))
         val cardParams = WindowManager.LayoutParams(
-            cardW, WindowManager.LayoutParams.WRAP_CONTENT, type,
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
+        var rootRef: FloatingPanel? = null   // panel yang bisa di-resize (diisi sebelum ditampilkan)
 
         fun dismiss() {
-            card.animate().alpha(0f).translationY(dp(24).toFloat()).scaleX(0.94f).scaleY(0.94f)
+            val target: View = rootRef ?: card
+            target.animate().alpha(0f).translationY(dp(24).toFloat()).scaleX(0.94f).scaleY(0.94f)
                 .setDuration(200).setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
                 .withEndAction {
-                    try { wm.removeView(card) } catch (_: Exception) {}
+                    try { wm.removeView(target) } catch (_: Exception) {}
                     try { wm.removeView(dim) } catch (_: Exception) {}
                 }.start()
             dim.animate().alpha(0f).setDuration(180).start()
@@ -1625,14 +1625,23 @@ class ScannerService : Service() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(4))
         }
-        val scroll = ScrollView(this).apply {
+        // Tinggi area scroll mengikuti skala panel supaya tombol SIMPAN tidak terpotong
+        // di layar saat panel diperbesar (skala 1 = 60% tinggi layar, seperti sebelumnya).
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val s = rootRef?.panelScale ?: 1f
+                val h = minOf(
+                    (dm.heightPixels * 0.60f).toInt(),
+                    (dm.heightPixels * 0.94f / s).toInt() - dp(190)
+                ).coerceAtLeast(dp(140))
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+            }
+        }.apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(body)
         }
-        // FIX: batasi tinggi scroll agar tombol SIMPAN tidak terpotong
-        val maxScrollH = (dm.heightPixels * 0.60f).toInt()
-        card.addView(scroll, LinearLayout.LayoutParams(-1, maxScrollH))
+        card.addView(scroll, LinearLayout.LayoutParams(-1, -2))
 
         // ── Nama menu ─────────────────────────────────────────────────
         body.addView(settingLabel("NAMA MENU", accent, pal))
@@ -1944,7 +1953,7 @@ class ScannerService : Service() {
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(18))
+            setPadding(dp(16), dp(14), dp(16), dp(26))   // ruang untuk grip resize di pojok
         }
 
         fun actionBtn(label: String, filled: Boolean = false, danger: Boolean = false): TextView =
@@ -2083,15 +2092,35 @@ class ScannerService : Service() {
         dim.setOnClickListener { dismiss() }
 
         // ── Show with animation ───────────────────────────────────────
+        // Bungkus dengan FloatingPanel: seret pojok kanan-bawah / cubit untuk resize, seret header untuk geser.
+        val root = wrapScalablePanel(card, cardW, accent, pal.accent2, "scale_settings", settingsBg,
+            cardParams, dp(26).toFloat(), dp(32).toFloat())
+        root.maxScale = minOf(FloatingPanel.MAX_SCALE, (dm.widthPixels - dp(8)).toFloat() / cardW).coerceAtLeast(1f)
+        root.setPanelScale(root.panelScale)
+        rootRef = root
+
+        var dxS = 0f; var dyS = 0f; var sxS = 0; var syS = 0
+        header.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { dxS = e.rawX; dyS = e.rawY; sxS = cardParams.x; syS = cardParams.y }
+                MotionEvent.ACTION_MOVE -> {
+                    cardParams.x = sxS + (e.rawX - dxS).toInt()
+                    cardParams.y = syS + (e.rawY - dyS).toInt()
+                    try { wm.updateViewLayout(root, cardParams) } catch (_: Exception) {}
+                }
+            }
+            true   // tombol X di header tetap bisa diklik: child yang clickable menerima sentuhannya lebih dulu
+        }
+
         try {
             wm.addView(dim, dimParams)
-            wm.addView(card, cardParams)
+            wm.addView(root, cardParams)
         } catch (_: Exception) { return }
 
         dim.alpha = 0f
         dim.animate().alpha(1f).setDuration(220).start()
-        card.alpha = 0f; card.translationY = dp(32).toFloat(); card.scaleX = 0.92f; card.scaleY = 0.92f
-        card.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+        root.alpha = 0f; root.translationY = dp(32).toFloat(); root.scaleX = 0.92f; root.scaleY = 0.92f
+        root.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
             .setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
     }
 

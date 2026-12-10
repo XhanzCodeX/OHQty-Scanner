@@ -49,6 +49,9 @@ class FloatingPanel(
     var panelScale: Float = initialScale.coerceIn(MIN_SCALE, MAX_SCALE)
         private set
 
+    /** Batas skala atas khusus panel ini (mis. supaya lebar tidak melebihi layar). */
+    var maxScale: Float = MAX_SCALE
+
     var dragging: Boolean = false
         set(value) { field = value; invalidate() }
 
@@ -97,7 +100,7 @@ class FloatingPanel(
     fun scaledHeight() = (content.measuredHeight * panelScale).toInt()
 
     fun setPanelScale(value: Float) {
-        val s = value.coerceIn(MIN_SCALE, MAX_SCALE)
+        val s = value.coerceIn(MIN_SCALE, maxScale)
         if (s == panelScale) return
         panelScale = s; invalidateOutline(); requestLayout(); invalidate()
     }
