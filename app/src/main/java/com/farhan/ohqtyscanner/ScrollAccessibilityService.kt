@@ -2,13 +2,50 @@ package com.farhan.ohqtyscanner
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
 class ScrollAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {}
     override fun onInterrupt() {}
+
+    /**
+     * Screenshot lewat Accessibility (Android 11+): tidak butuh dialog Screen Capture dan
+     * tidak berhenti saat layar dikunci. Perlu kemampuan "canTakeScreenshot" disetujui
+     * (setelah update aplikasi: matikan lalu nyalakan lagi layanan Accessibility sekali).
+     */
+    val canScreenshot: Boolean
+        get() = Build.VERSION.SDK_INT >= 30 &&
+            ((serviceInfo?.capabilities ?: 0) and AccessibilityServiceInfo.CAPABILITY_CAN_TAKE_SCREENSHOT) != 0
+
+    /** null jika tidak tersedia / gagal (mis. terlalu sering: batas sistem ±1 per 0,33 detik). */
+    suspend fun takeScreenshotBitmap(): Bitmap? {
+        if (!canScreenshot) return null
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(result: ScreenshotResult) {
+                            val bmp = try {
+                                val hb = result.hardwareBuffer
+                                val hw = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
+                                val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                hw?.recycle(); hb.close()
+                                soft
+                            } catch (_: Exception) { null }
+                            if (cont.isActive) cont.resume(bmp)
+                        }
+                        override fun onFailure(errorCode: Int) { if (cont.isActive) cont.resume(null) }
+                    })
+            } catch (_: Exception) { if (cont.isActive) cont.resume(null) }
+        }
+    }
 
     fun readActiveWindowText(): String {
         val targetWindow = windows

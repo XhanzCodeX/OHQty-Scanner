@@ -568,7 +568,21 @@ class ScannerService : Service() {
      * jadi frame terbaru di buffer justru satu-satunya yang mencerminkan layar saat ini.
      * acquireLatestImage() sudah membuang sendiri frame lama yang antre.
      */
+    /** Screenshot via Accessibility (tanpa dialog Screen Capture). Coba ulang karena ada batas laju sistem. */
+    private suspend fun a11yScreenshot(): Bitmap? {
+        val svc = ScrollAccessibilityService.current ?: return null
+        if (!svc.canScreenshot) return null
+        repeat(3) {
+            val b = svc.takeScreenshotBitmap()
+            if (b != null) return b
+            delay(400)
+        }
+        return null
+    }
+
     private suspend fun grabFreshBitmap(): Bitmap? {
+        delay(150)   // beri waktu compositor setelah overlay/panel disembunyikan
+        a11yScreenshot()?.let { return it }
         return try {
             delay(150)   // beri waktu compositor setelah overlay/panel disembunyikan
             var frame: android.media.Image? = null
@@ -2582,38 +2596,40 @@ class ScannerService : Service() {
         if (accessible.isNotBlank() && containsQtyLabel(accessible)) return accessible
 
         // Fallback OCR. Flush frame lama dulu, lalu tunggu frame baru yang segar.
-        val image = withContext(Dispatchers.IO) {
-            // Buang semua frame yang sudah ada di buffer (mungkin frame layar lama).
-            try {
-                var stale = reader?.acquireLatestImage()
-                while (stale != null) { stale.close(); stale = try { reader?.acquireLatestImage() } catch (_: Exception) { null } }
-            } catch (_: Exception) {}
-            // Tunggu frame baru dari layar saat ini.
-            var frame: android.media.Image? = null
-            repeat(12) {
-                if (frame == null) {
-                    frame = try { reader?.acquireLatestImage() } catch (_: Exception) { null }
-                    if (frame == null) delay(200)
+        val bitmap: Bitmap = a11yScreenshot() ?: run {
+            val image = withContext(Dispatchers.IO) {
+                // Buang semua frame yang sudah ada di buffer (mungkin frame layar lama).
+                try {
+                    var stale = reader?.acquireLatestImage()
+                    while (stale != null) { stale.close(); stale = try { reader?.acquireLatestImage() } catch (_: Exception) { null } }
+                } catch (_: Exception) {}
+                // Tunggu frame baru dari layar saat ini.
+                var frame: android.media.Image? = null
+                repeat(12) {
+                    if (frame == null) {
+                        frame = try { reader?.acquireLatestImage() } catch (_: Exception) { null }
+                        if (frame == null) delay(200)
+                    }
                 }
-            }
-            frame
-        } ?: return accessible
+                frame
+            } ?: return accessible
 
-        val bitmap = try {
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowPadding = plane.rowStride - pixelStride * image.width
-            val padded = Bitmap.createBitmap(
-                image.width + rowPadding / pixelStride,
-                image.height,
-                Bitmap.Config.ARGB_8888
-            )
-            buffer.rewind()
-            padded.copyPixelsFromBuffer(buffer)
-            Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
-        } finally {
-            image.close()
+            try {
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowPadding = plane.rowStride - pixelStride * image.width
+                val padded = Bitmap.createBitmap(
+                    image.width + rowPadding / pixelStride,
+                    image.height,
+                    Bitmap.Config.ARGB_8888
+                )
+                buffer.rewind()
+                padded.copyPixelsFromBuffer(buffer)
+                Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
+            } finally {
+                image.close()
+            }
         }
         // Simpan screenshot terakhir untuk fitur chat foto
         lastScreenshot?.recycle()
@@ -3956,7 +3972,7 @@ Instruksi:
 
         scanBtn.setOnClickListener {
             it.haptic()
-            if (!captureActive) {
+            if (!captureActive && ScrollAccessibilityService.current?.canScreenshot != true) {
                 android.widget.Toast.makeText(this, "Izin Screen Capture mati • beri izin, lalu tekan SCAN LAYAR lagi", android.widget.Toast.LENGTH_LONG).show()
                 requestCaptureAgain()
                 return@setOnClickListener
