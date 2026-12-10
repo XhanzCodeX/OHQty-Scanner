@@ -559,17 +559,27 @@ class ScannerService : Service() {
         regionOverlay = null
     }
 
-    /** Ambil frame segar dari ImageReader sebagai Bitmap (null jika gagal). */
+    /**
+     * Ambil frame TERBARU dari ImageReader sebagai Bitmap (null jika gagal).
+     *
+     * Jangan buang frame di buffer lebih dulu: layar yang diam tidak menghasilkan frame baru,
+     * jadi frame terbaru di buffer justru satu-satunya yang mencerminkan layar saat ini.
+     * acquireLatestImage() sudah membuang sendiri frame lama yang antre.
+     */
     private suspend fun grabFreshBitmap(): Bitmap? {
         return try {
-            var stale = reader?.acquireLatestImage()
-            while (stale != null) { stale.close(); stale = try { reader?.acquireLatestImage() } catch (_: Exception) { null } }
+            delay(150)   // beri waktu compositor setelah overlay/panel disembunyikan
             var frame: android.media.Image? = null
-            repeat(15) {
-                if (frame == null) {
-                    frame = try { reader?.acquireLatestImage() } catch (_: Exception) { null }
-                    if (frame == null) delay(200)
-                }
+            for (i in 0 until 6) {
+                frame = try { reader?.acquireLatestImage() } catch (_: Exception) { null }
+                if (frame != null) break
+                delay(150)
+            }
+            if (frame != null) {
+                // Ambil sekali lagi: kalau sudah ada frame yang lebih baru (setelah animasi), pakai itu.
+                delay(150)
+                val newer = try { reader?.acquireLatestImage() } catch (_: Exception) { null }
+                if (newer != null) { frame.close(); frame = newer }
             }
             val image = frame
             if (image != null) {
@@ -3879,48 +3889,8 @@ Instruksi:
                         if (accessibleText.isNotBlank()) {
                             accessibleText
                         } else {
-                            // Fallback: ambil screenshot fresh dari reader (bukan lastScreenshot yang stale)
-                            val freshBmp: Bitmap? = try {
-                                // Flush frame lama
-                                var stale = reader?.acquireLatestImage()
-                                while (stale != null) {
-                                    stale.close()
-                                    stale = try { reader?.acquireLatestImage() } catch (_: Exception) { null }
-                                }
-                                // Tunggu frame baru
-                                var frame: android.media.Image? = null
-                                repeat(15) {
-                                    if (frame == null) {
-                                        frame = try { reader?.acquireLatestImage() } catch (_: Exception) { null }
-                                        if (frame == null) delay(200)
-                                    }
-                                }
-                                val image = frame
-                                if (image != null) {
-                                    try {
-                                        val plane = image.planes[0]
-                                        val buffer = plane.buffer
-                                        val pixelStride = plane.pixelStride
-                                        val rowPadding = plane.rowStride - pixelStride * image.width
-                                        val padded = Bitmap.createBitmap(
-                                            image.width + rowPadding / pixelStride,
-                                            image.height,
-                                            Bitmap.Config.ARGB_8888
-                                        )
-                                        buffer.rewind()
-                                        padded.copyPixelsFromBuffer(buffer)
-                                        Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
-                                            .also { padded.recycle() }
-                                    } finally {
-                                        image.close()
-                                    }
-                                } else {
-                                    // Last resort: pakai lastScreenshot kalau reader tidak tersedia
-                                    lastScreenshot?.copy(Bitmap.Config.ARGB_8888, false)
-                                }
-                            } catch (_: Exception) {
-                                lastScreenshot?.copy(Bitmap.Config.ARGB_8888, false)
-                            }
+                            // Fallback: frame terbaru dari reader (tanpa membuang frame layar yang sedang diam)
+                            val freshBmp: Bitmap? = grabFreshBitmap()
 
                             if (freshBmp != null) {
                                 // Update lastScreenshot dengan yang terbaru
