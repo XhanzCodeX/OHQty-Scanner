@@ -458,8 +458,10 @@ class ScannerService : Service() {
                     captureActive = false
                     handler.post {
                         teardownCapture(stopProjection = false)
-                        update("SCREEN CAPTURE BERHENTI • mengaktifkan ulang…")
-                        requestCaptureAgain()
+                        // Jangan langsung memunculkan dialog izin: Android juga menghentikan capture saat
+                        // layar dikunci/dimatikan, dan dialog akan menunggu di layar saat HP dinyalakan.
+                        // Izin diminta lagi hanya saat pengguna benar-benar butuh (scan / ketuk status).
+                        update("SCREEN CAPTURE BERHENTI • ketuk baris ini atau tekan scan untuk aktifkan")
                     }
                 }
             }
@@ -2432,7 +2434,7 @@ class ScannerService : Service() {
 
     private fun autoScan() {
         if (!captureActive && ScrollAccessibilityService.current == null) {
-            update("SCREEN CAPTURE BERHENTI • mengaktifkan ulang…")
+            update("SCREEN CAPTURE BERHENTI • beri izin lalu tekan OTOMATIS lagi")
             requestCaptureAgain()
             return
         }
@@ -3925,6 +3927,11 @@ Instruksi:
 
         scanBtn.setOnClickListener {
             it.haptic()
+            if (!captureActive) {
+                android.widget.Toast.makeText(this, "Izin Screen Capture mati • beri izin, lalu tekan SCAN LAYAR lagi", android.widget.Toast.LENGTH_LONG).show()
+                requestCaptureAgain()
+                return@setOnClickListener
+            }
             // Sembunyikan panel, lalu pengguna seret kotak di area yang mau di-scan.
             root.visibility = android.view.View.GONE
             startRegionSelect(
