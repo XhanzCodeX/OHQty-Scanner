@@ -19,6 +19,7 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
+import android.widget.HorizontalScrollView
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -169,6 +170,61 @@ class PulseDot(context: Context, color: Int) : View(context) {
         canvas.drawCircle(cx, cy, r, dot)
     }
 }
+
+/**
+ * HorizontalScrollView yang selalu "snap" penuh ke satu halaman (lebar = lebar view ini).
+ * Dipakai supaya menu bisa punya lebih dari satu halaman yang digeser pakai jari,
+ * tanpa pernah berhenti di tengah dua halaman.
+ */
+class SnapHorizontalScroll(context: Context) : HorizontalScrollView(context) {
+    /** Jumlah halaman di dalam (tiap halaman harus selebar view ini). */
+    var pageCount: Int = 1
+    /** Dipanggil setiap kali sebuah halaman selesai "menempel" (settle). */
+    var onPageSettled: ((Int) -> Unit)? = null
+
+    var currentPage: Int = 0
+        private set
+
+    init {
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+    }
+
+    private fun snapTo(page: Int, animate: Boolean) {
+        val last = (pageCount - 1).coerceAtLeast(0)
+        val p = page.coerceIn(0, last)
+        val changed = p != currentPage
+        currentPage = p
+        val target = p * width
+        if (animate) smoothScrollTo(target, 0) else scrollTo(target, 0)
+        if (changed || !animate) onPageSettled?.invoke(p)
+    }
+
+    /** Pindah ke halaman tertentu secara terprogram (mis. tap titik indikator). */
+    fun goToPage(page: Int) = snapTo(page, true)
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        val handled = super.onTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            val w = width.coerceAtLeast(1)
+            val page = ((scrollX + w / 2) / w)
+            snapTo(page, true)
+        }
+        return handled
+    }
+
+    // Jangan biarkan fling melempar jauh melewati 1 halaman — snap di ACTION_UP sudah cukup.
+    override fun fling(velocityX: Int) { /* no-op, intentional */ }
+}
+
+/** Titik kecil untuk indikator halaman (aktif/tidak), bisa ditekan untuk pindah halaman. */
+fun pageDot(context: Context, active: Boolean, accent: Int, dim: Int, sizeDp: Int, onTap: () -> Unit): View =
+    View(context).apply {
+        val d = resources.displayMetrics.density
+        background = Ui.rect(if (active) accent else dim, (sizeDp * d / 2f))
+        isClickable = true; isFocusable = true
+        setOnClickListener { onTap() }
+    }
 
 /** Ikon vektor digambar dengan Path (grid 24) — tajam di semua ukuran, tanpa glyph font. */
 class IconView @JvmOverloads constructor(

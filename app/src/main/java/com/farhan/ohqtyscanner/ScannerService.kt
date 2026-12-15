@@ -863,13 +863,64 @@ class ScannerService : Service() {
                 }
             }
         )
+        // ── Halaman 1: Manual / Chat AI / Scan Soal / Reset ─────────────
+        val page1 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(baseW, LinearLayout.LayoutParams.WRAP_CONTENT)
+            addView(row1)
+            addView(row2)
+        }
+
+        // ── Halaman 2: Pengaturan & Riwayat (akses lewat geser ke samping) ──
         val row3 = tileRow(
             menuTile(IconView.Icon.SLIDERS, "PENGATURAN", "Tema & ikon", pal) { showSettings() },
             menuTile(IconView.Icon.ACCESS, "RIWAYAT", "Scan & soal lalu", pal) { hideMenu(); showQuizHistory() }
         )
-        body.addView(row1)
-        body.addView(row2)
-        body.addView(row3)
+        row3.layoutParams = (row3.layoutParams as LinearLayout.LayoutParams).also { it.topMargin = 0 }
+        val page2 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(baseW, LinearLayout.LayoutParams.MATCH_PARENT)
+            addView(row3)
+        }
+
+        val pagesRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            addView(page1)
+            addView(page2)
+        }
+
+        // Titik indikator halaman (titik ke-2 jadi "pintu" ke Pengaturan & Riwayat).
+        val dot0 = pageDot(this, true, accent, Ui.alpha(pal.text, 60), 7) {}
+        val dot1 = pageDot(this, false, accent, Ui.alpha(pal.text, 60), 7) {}
+        val dotsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) }
+            addView(dot0, LinearLayout.LayoutParams(dp(7), dp(7)))
+            addView(dot1, LinearLayout.LayoutParams(dp(7), dp(7)).also { it.marginStart = dp(6) })
+        }
+
+        val pager = SnapHorizontalScroll(this).apply {
+            pageCount = 2
+            layoutParams = LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT)
+            addView(pagesRow)
+        }
+        val dots = listOf(dot0, dot1)
+        fun markActiveDot(i: Int) {
+            dots.forEachIndexed { idx, d ->
+                d.background = Ui.rect(if (idx == i) accent else Ui.alpha(pal.text, 60), dp(7) / 2f)
+            }
+        }
+        pager.onPageSettled = { markActiveDot(it) }
+        dot0.setOnClickListener { it.haptic(); pager.goToPage(0) }
+        dot1.setOnClickListener { it.haptic(); pager.goToPage(1) }
+
+        body.addView(pager)
+        body.addView(dotsRow)
 
         // ── Status pill ───────────────────────────────────────────────
         val statusRow = LinearLayout(this).apply {
@@ -931,7 +982,7 @@ class ScannerService : Service() {
         body.addView(bottomRow, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(10) })
         content.addView(body)
 
-        menuAnimItems.addAll(listOf(header, primary, row1, row2, row3, statusRow, bottomRow))
+        menuAnimItems.addAll(listOf(header, primary, pager, dotsRow, statusRow, bottomRow))
 
         // ── Panel ─────────────────────────────────────────────────────
         val rain = MatrixRainView(this).apply {
