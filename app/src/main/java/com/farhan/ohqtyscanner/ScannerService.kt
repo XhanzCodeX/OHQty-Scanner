@@ -89,6 +89,7 @@ class ScannerService : Service() {
     private var panel: FloatingPanel? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var menuContent: LinearLayout? = null
+    private var menuPager: SnapHorizontalScroll? = null
     private var menuOpen = false
     private var menuX = -1
     private var menuY = -1
@@ -918,6 +919,7 @@ class ScannerService : Service() {
         pager.onPageSettled = { markActiveDot(it) }
         dot0.setOnClickListener { it.haptic(); pager.goToPage(0) }
         dot1.setOnClickListener { it.haptic(); pager.goToPage(1) }
+        menuPager = pager
 
         body.addView(pager)
         body.addView(dotsRow)
@@ -1212,6 +1214,7 @@ class ScannerService : Service() {
         p.scaleX = 0.9f
         p.scaleY = 0.9f
         menuAnimItems.forEach { it.animate().cancel(); it.alpha = 0f }
+        menuPager?.resetToFirstPage()
         p.visibility = View.VISIBLE
         // Setelah ukuran diketahui: jaga di dalam layar, lalu mekar dari arah bubble.
         p.doOnNextLayout {

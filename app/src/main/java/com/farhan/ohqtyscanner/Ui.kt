@@ -203,6 +203,14 @@ class SnapHorizontalScroll(context: Context) : HorizontalScrollView(context) {
     /** Pindah ke halaman tertentu secara terprogram (mis. tap titik indikator). */
     fun goToPage(page: Int) = snapTo(page, true)
 
+    /** Paksa balik ke halaman pertama tanpa animasi (dipanggil tiap menu dibuka lagi,
+     *  supaya menu selalu mulai dari halaman utama dan tidak "mengingat" posisi geser terakhir). */
+    fun resetToFirstPage() {
+        currentPage = 0
+        scrollTo(0, 0)
+        onPageSettled?.invoke(0)
+    }
+
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         val handled = super.onTouchEvent(ev)
         if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
