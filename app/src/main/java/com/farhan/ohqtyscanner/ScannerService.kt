@@ -877,11 +877,18 @@ class ScannerService : Service() {
             menuTile(IconView.Icon.SLIDERS, "PENGATURAN", "Tema & ikon", pal) { showSettings() },
             menuTile(IconView.Icon.ACCESS, "RIWAYAT", "Scan & soal lalu", pal) { hideMenu(); showQuizHistory() }
         )
-        row3.layoutParams = (row3.layoutParams as LinearLayout.LayoutParams).also { it.topMargin = 0 }
+        row3.layoutParams = (row3.layoutParams as LinearLayout.LayoutParams).also { it.topMargin = dp(8) }
         val page2 = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(baseW, LinearLayout.LayoutParams.MATCH_PARENT)
+            addView(TextView(this@ScannerService).apply {
+                text = "LAINNYA"; textSize = 10.5f
+                setTextColor(Ui.alpha(pal.text, 125))
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                letterSpacing = .14f
+                setPadding(dp(2), 0, 0, 0)
+            })
             addView(row3)
         }
 
@@ -894,15 +901,29 @@ class ScannerService : Service() {
             addView(page2)
         }
 
-        // Titik indikator halaman (titik ke-2 jadi "pintu" ke Pengaturan & Riwayat).
+        // Titik indikator halaman + teks kecil biar jelas kalau tile-nya bisa digeser.
         val dot0 = pageDot(this, true, accent, Ui.alpha(pal.text, 60), 7) {}
         val dot1 = pageDot(this, false, accent, Ui.alpha(pal.text, 60), 7) {}
-        val dotsRow = LinearLayout(this).apply {
+        val dotsInner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) }
             addView(dot0, LinearLayout.LayoutParams(dp(7), dp(7)))
             addView(dot1, LinearLayout.LayoutParams(dp(7), dp(7)).also { it.marginStart = dp(6) })
+        }
+        val swipeHint = TextView(this).apply {
+            text = "GESER UNTUK PENGATURAN & RIWAYAT"; textSize = 8.5f
+            setTextColor(Ui.alpha(pal.text, 95))
+            letterSpacing = .06f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(5), 0, 0)
+        }
+        val dotsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) }
+            addView(dotsInner, LinearLayout.LayoutParams(-2, -2).also {
+                it.gravity = Gravity.CENTER_HORIZONTAL
+            })
+            addView(swipeHint, LinearLayout.LayoutParams(-1, -2))
         }
 
         val pager = SnapHorizontalScroll(this).apply {
@@ -915,6 +936,7 @@ class ScannerService : Service() {
             dots.forEachIndexed { idx, d ->
                 d.background = Ui.rect(if (idx == i) accent else Ui.alpha(pal.text, 60), dp(7) / 2f)
             }
+            swipeHint.text = if (i == 0) "GESER UNTUK PENGATURAN & RIWAYAT" else "GESER UNTUK KEMBALI"
         }
         pager.onPageSettled = { markActiveDot(it) }
         dot0.setOnClickListener { it.haptic(); pager.goToPage(0) }
