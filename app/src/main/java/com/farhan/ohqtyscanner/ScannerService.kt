@@ -887,7 +887,7 @@ class ScannerService : Service() {
                 setTextColor(Ui.alpha(pal.text, 125))
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
                 letterSpacing = .14f
-                setPadding(dp(2), 0, 0, 0)
+                setPadding(dp(2), 0, 0, dp(4))
             })
             addView(row3)
         }
@@ -1240,6 +1240,7 @@ class ScannerService : Service() {
         p.visibility = View.VISIBLE
         // Setelah ukuran diketahui: jaga di dalam layar, lalu mekar dari arah bubble.
         p.doOnNextLayout {
+            menuPager?.resetToFirstPage()
             val pp = panelParams
             if (pp != null) {
                 clampPanel(pp, p)
