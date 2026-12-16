@@ -942,6 +942,16 @@ class ScannerService : Service() {
         dot0.setOnClickListener { it.haptic(); pager.goToPage(0) }
         dot1.setOnClickListener { it.haptic(); pager.goToPage(1) }
         menuPager = pager
+        // Samakan lebar tiap halaman PERSIS dengan lebar viewport asli (bukan tebakan),
+        // supaya tidak ada celah kosong atau halaman kepotong di sisi kanan.
+        pager.doOnNextLayout {
+            val v = pager.width
+            if (v > 0) {
+                (page1.layoutParams as LinearLayout.LayoutParams).width = v
+                (page2.layoutParams as LinearLayout.LayoutParams).width = v
+                pager.requestLayout()
+            }
+        }
 
         body.addView(pager)
         body.addView(dotsRow)
